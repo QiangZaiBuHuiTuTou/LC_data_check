@@ -21,6 +21,17 @@
   const tables = DATA.tables || {};
   const groups = DATA.pathGroups || [];
   const lightbox = { rowNumber: null, slot: null, zoom: 1, drag: null };
+  const pageKind = document.body.dataset.page === 'detail' ? 'detail' : 'index';
+  const detailRow = pageKind === 'detail' ? Number(new URLSearchParams(window.location.search).get('row')) : null;
+
+  function detailHref(rowNumber) {
+    return 'detail.html?row=' + encodeURIComponent(rowNumber);
+  }
+
+  function indexHref(hash) {
+    const suffix = hash ? '#' + hash : '';
+    return pageKind === 'detail' ? 'index.html' + suffix : (suffix || 'index.html');
+  }
 
   /* -----------------------------------------------------------------------
      Icons
@@ -98,19 +109,31 @@
 
   function renderCategoryGroup(group) {
     const rows = pathRows.filter((row) => row.pathCategory === group.name);
-    if (group.count === 0 || rows.length === 0) {
-      return '<div class="category-empty"><h3>' + esc(group.name) + '</h3><span>暂无数据</span></div>';
-    }
+    if (rows.length === 0) return '';
 
-    const entries = rows.map(renderPathEntry).join('');
+    const entries = rows.map(renderPathLink).join('');
 
     return '<section class="category-block" aria-label="' + esc(group.name) + '路径分类">' +
       '<div class="category-head">' +
         '<h3>' + esc(group.name) + '</h3>' +
         '<span class="category-count"><b>' + rows.length + '</b> 条路径</span>' +
       '</div>' +
-      '<div class="path-list">' + entries + '</div>' +
+      '<div class="path-links">' + entries + '</div>' +
     '</section>';
+  }
+
+  function renderPathLink(row) {
+    const stats = row.stats || {};
+    const fieldCount = stats.fieldCount;
+    const fieldValue = fieldCount === null || fieldCount === undefined
+      ? '<span class="path-field-empty">未填写</span>'
+      : '<b>' + esc(fieldCount) + '</b>';
+
+    return '<a class="path-link" id="path-' + row.row + '" data-path-link="' + row.row + '" href="' + detailHref(row.row) + '" aria-label="查看路径详情：' + esc(row.path) + '">' +
+      '<span class="path-link-icon">' + icon('table', 18) + '</span>' +
+      '<span class="path-link-name">' + esc(row.path) + '</span>' +
+      '<span class="path-link-field">字段数 ' + fieldValue + '</span>' +
+    '</a>';
   }
 
   function compareValue(value) {
@@ -248,18 +271,49 @@
       '<div class="path-search-box">' +
         '<span class="path-search-icon">' + icon('search', 18) + '</span>' +
         '<label class="sr-only" for="path-search-input">搜索当前展示的有效路径</label>' +
-        '<input class="path-search-input" id="path-search-input" type="search" placeholder="搜索路径（原样匹配，区分大小写和空格）" autocomplete="off" autocapitalize="off" spellcheck="false" aria-controls="path-search-results" aria-expanded="false">' +
+        '<input class="path-search-input" id="path-search-input" type="search" placeholder="搜索路径（原样匹配）" autocomplete="off" autocapitalize="off" spellcheck="false" aria-controls="path-search-results" aria-describedby="path-search-hint" aria-expanded="false">' +
       '</div>' +
+      '<p class="path-search-hint" id="path-search-hint">原样匹配 · 区分大小写和空格</p>' +
       '<div class="path-search-results" id="path-search-results" hidden></div>' +
     '</div>';
   }
 
+  function renderCategoryNav() {
+    const items = groups
+      .map((group) => ({
+        group: group,
+        rows: pathRows.filter((row) => row.pathCategory === group.name),
+      }))
+      .filter((item) => item.rows.length > 0);
+
+    const links = items.map((item, index) => {
+      const first = item.rows[0];
+      const label = item.group.name;
+      return '<li>' +
+        '<a class="category-nav-link" href="' + indexHref('path-' + first.row) + '" data-category-nav-link="' + esc(label) + '" title="跳转到「' + esc(label) + '」的第一条路径" aria-label="' + esc(label) + '，' + item.rows.length + ' 条路径，跳到第一条">' +
+          '<span class="category-nav-number" aria-hidden="true">' + String(index + 1).padStart(2, '0') + '</span>' +
+          '<span class="category-nav-name">' + esc(label) + '</span>' +
+          '<span class="category-nav-count" aria-hidden="true">' + item.rows.length + '</span>' +
+        '</a>' +
+      '</li>';
+    }).join('');
+
+    return '<nav class="category-nav" data-category-nav aria-label="第三级路径板块导航">' +
+      '<div class="category-nav-head">' +
+        '<span class="category-nav-kicker">路径板块</span>' +
+        '<span class="category-nav-total">' + items.length + ' 个板块</span>' +
+      '</div>' +
+      '<ol class="category-nav-list">' + links + '</ol>' +
+    '</nav>';
+  }
+
   function renderOperation() {
-    const directory = groups.map(renderCategoryGroup).join('');
+    const directory = groups.map(renderCategoryGroup).filter(Boolean).join('');
 
     return '<section class="domain-section operation-domain" id="operation" aria-labelledby="operation-title">' +
       '<div class="domain-heading"><h2 id="operation-title">抖音罗盘·经营</h2></div>' +
       renderPathSearch() +
+      renderCategoryNav() +
       '<div class="category-index" aria-label="经营路径分类">' + directory + '</div>' +
     '</section>';
   }
@@ -281,7 +335,38 @@
     '</section>';
   }
 
+  function renderFootnote() {
+    return '<p class="detail-footnote"><span class="footnote-icon">' + icon('info', 15) + '</span><span>本页只呈现主表代表记录的原值。空白口径、周期、统计与表名均显示为“未填写”，不按 0 或推测值处理；有效路径按「二级路径」优先、为空回退「路径」取值，同一有效路径只展示一个代表记录及对应子表。</span></p>';
+  }
+
+  function renderDetailPage() {
+    const row = byRow.get(detailRow);
+    const validRow = row && row.valid && row.primary;
+    const backHref = indexHref(validRow ? 'path-' + row.row : 'operation');
+    const backLink = '<a class="detail-back-link" href="' + backHref + '">' + icon('arrowRight', 15) + '<span>返回经营总览</span></a>';
+    const detail = validRow
+      ? '<div class="detail-page-main">' +
+          '<div class="detail-page-bar">' + backLink + '</div>' +
+          renderPathEntry(row) +
+        '</div>'
+      : '<div class="detail-page-main detail-page-missing">' +
+          '<div class="notfound-card card"><h1>未找到该路径</h1><p>请从经营总览选择一条路径查看详情。</p>' + backLink + '</div>' +
+        '</div>';
+
+    return '<div class="single-page-shell detail-page-shell">' +
+      '<section class="domain-section operation-domain detail-domain" id="operation" aria-labelledby="operation-title">' +
+        '<div class="domain-heading"><h2 id="operation-title">抖音罗盘·经营</h2></div>' +
+        renderPathSearch() +
+        renderCategoryNav() +
+        detail +
+      '</section>' +
+      renderFootnote() +
+    '</div>';
+  }
+
   function renderPage() {
+    if (pageKind === 'detail') return renderDetailPage();
+
     return '<div class="single-page-shell">' +
       renderBusiness() +
       renderOperation() +
@@ -289,7 +374,7 @@
       renderEmptyDomain('doudian', '抖店') +
       renderEmptyDomain('qianchuan', '千川') +
     '</div>' +
-    '<p class="detail-footnote"><span class="footnote-icon">' + icon('info', 15) + '</span><span>本页只呈现主表代表记录的原值。空白口径、周期、统计与表名均显示为“未填写”，不按 0 或推测值处理；有效路径按「二级路径」优先、为空回退「路径」取值，同一有效路径只展示一个代表记录及对应子表。</span></p>';
+    renderFootnote();
   }
 
   /* -----------------------------------------------------------------------
@@ -348,8 +433,12 @@
       input.value = '';
       results.innerHTML = '';
       closeResults();
-      const target = document.getElementById('path-' + row.row);
-      if (target) target.scrollIntoView({ block: 'start' });
+      if (pageKind === 'detail' && row.row === detailRow) {
+        const target = document.getElementById('path-' + row.row);
+        if (target) target.scrollIntoView({ block: 'start' });
+        return;
+      }
+      window.location.href = detailHref(row.row);
     }
 
     input.addEventListener('input', renderResults);
@@ -606,6 +695,10 @@
   } catch (error) {
     app.innerHTML = '<div class="notfound-card card"><h1>页面渲染失败</h1><p>请重新生成原型数据后再试。</p></div>';
     throw error;
+  }
+  if (pageKind === 'detail') {
+    const current = byRow.get(detailRow);
+    document.title = (current && current.valid && current.primary ? current.path : '未找到路径') + ' · 抖音罗盘·数据对照';
   }
   bindLightbox();
   bindPathSearch();

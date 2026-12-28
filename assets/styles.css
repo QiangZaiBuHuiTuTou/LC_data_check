@@ -4583,22 +4583,6 @@ a.domain-card:hover {
   font-weight: 650;
 }
 
-.category-empty {
-  display: flex;
-  align-items: baseline;
-  gap: 11px;
-  padding: 3px 5px;
-}
-
-.category-empty h3 {
-  margin: 0;
-  color: #50617d;
-  font-size: 15px;
-  font-weight: 750;
-  line-height: 1.5;
-}
-
-.category-empty span,
 .inline-empty {
   color: #93a0b3;
   font-size: 12.5px;
@@ -5556,4 +5540,270 @@ a.domain-card:hover {
   .table-head-link code {
     font-size: 11px;
   }
+}
+
+/* ==========================================================================
+   v0.9 · 宽屏悬浮控制区（路径板块导航、固定搜索）与窄屏回退
+   ========================================================================== */
+
+.path-search-hint {
+  margin: 6px 4px 0;
+  color: #8495ae;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: .01em;
+}
+
+.category-nav {
+  width: 100%;
+  margin: 0 0 20px;
+  padding: 14px 12px 12px;
+  border: 1px solid #d9e4f4;
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 20px 44px -34px rgba(31, 58, 112, .42);
+}
+
+.category-nav-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 4px 9px;
+}
+
+.category-nav-kicker {
+  color: #7388aa;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.5;
+  letter-spacing: .13em;
+}
+
+.category-nav-total {
+  color: #98a8be;
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.category-nav-list {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.category-nav-list li {
+  min-width: 0;
+}
+
+.category-nav-link {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 8px 6px 9px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: #2a416a;
+  background: transparent;
+  text-decoration: none;
+  transition: color .15s ease, background .15s ease, border-color .15s ease, box-shadow .15s ease;
+}
+
+.category-nav-number {
+  flex: none;
+  width: 19px;
+  color: #94a8c8;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: .03em;
+  font-variant-numeric: tabular-nums;
+}
+
+.category-nav-name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.category-nav-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 24px;
+  height: 21px;
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 999px;
+  color: #6881ad;
+  background: #f0f5fc;
+  font-size: 10.5px;
+  font-weight: 750;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.category-nav-link:hover {
+  border-color: #c9dbf8;
+  color: #214fc4;
+  background: #f2f7ff;
+}
+
+.category-nav-link:hover .category-nav-number {
+  color: #4b72c7;
+}
+
+.category-nav-link:hover .category-nav-count {
+  color: #315cbd;
+  background: #e2edff;
+}
+
+.category-nav-link:focus-visible {
+  outline: 3px solid rgba(47, 91, 234, .27);
+  outline-offset: 1px;
+}
+
+.category-nav-link:focus-visible,
+.category-nav-link:active {
+  border-color: #b8cef6;
+  color: #1d47ae;
+  background: #eef5ff;
+}
+
+@media (min-width: 1100px) and (min-height: 640px) {
+  :root {
+    --rail-width: 232px;
+    --rail-gap: 24px;
+    --rail-edge: 24px;
+    --rail-offset: max(var(--rail-edge), calc((100vw - 1320px - var(--rail-width) - var(--rail-gap)) / 2));
+  }
+
+  /* Reserve the rail instead of letting fixed controls sit on top of content. */
+  .single-page-app {
+    width: auto;
+    margin-left: calc(var(--rail-offset) + var(--rail-width) + var(--rail-gap));
+    margin-right: var(--rail-offset);
+  }
+
+  .path-search {
+    position: fixed;
+    z-index: 90;
+    top: 32px;
+    left: var(--rail-offset);
+    width: var(--rail-width);
+    max-width: none;
+    margin: 0;
+  }
+
+  .path-search-input {
+    font-size: 13px;
+  }
+
+  .path-search-hint {
+    margin-top: 5px;
+    margin-left: 3px;
+    color: #7d8fa9;
+    font-size: 10.5px;
+    white-space: nowrap;
+  }
+
+  /* Open into the empty gap and the top of the main column, never over the rail. */
+  .path-search-results {
+    top: 0;
+    left: calc(100% + 12px);
+    width: 360px;
+    max-height: min(420px, calc(100vh - 64px));
+    border-radius: 18px;
+  }
+
+  .category-nav {
+    position: fixed;
+    z-index: 80;
+    top: 50%;
+    left: var(--rail-offset);
+    width: var(--rail-width);
+    margin: 0;
+    transform: translateY(-50%);
+    background: rgba(255, 255, 255, .96);
+    box-shadow: 0 24px 54px -32px rgba(31, 58, 112, .48), 0 8px 22px -18px rgba(31, 58, 112, .25);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+  }
+}
+
+/* ==========================================================================
+   v1.0 · Two-layer structure: path index + independent detail page
+   ========================================================================== */
+
+.path-link {
+  scroll-margin-top: 96px;
+}
+
+.path-link:active {
+  color: #1d47ae;
+  background: #f2f7ff;
+}
+
+.detail-page-main {
+  min-width: 0;
+}
+
+.detail-page-bar {
+  display: flex;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.detail-back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 14px 8px 11px;
+  border: 1px solid #d5e1f4;
+  border-radius: 999px;
+  color: #3d5fa9;
+  background: rgba(255, 255, 255, .88);
+  font-size: 12.5px;
+  font-weight: 720;
+  line-height: 1.2;
+  text-decoration: none;
+  box-shadow: 0 6px 18px -16px rgba(31, 64, 135, .42);
+  transition: color .16s ease, border-color .16s ease, background .16s ease, transform .16s ease;
+}
+
+.detail-back-link .icon {
+  flex: none;
+  transform: rotate(180deg);
+}
+
+.detail-back-link:hover {
+  border-color: #b8cef6;
+  color: #1d47ae;
+  background: #f3f8ff;
+  transform: translateX(-2px);
+}
+
+.detail-back-link:focus-visible {
+  outline: 3px solid rgba(47, 91, 234, .27);
+  outline-offset: 2px;
+}
+
+.detail-page-missing {
+  padding-top: 8px;
+}
+
+.detail-page-missing .notfound-card {
+  min-height: 380px;
+  margin: 0;
 }
