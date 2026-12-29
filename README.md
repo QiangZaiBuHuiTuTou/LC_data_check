@@ -139,7 +139,9 @@
 
 ### 重建命令
 
-在 `01_设计原型` 目录运行（需要带 `openpyxl` 和 `Pillow` 的 Python；浏览器测试需要 Node.js 与已安装的 Microsoft Edge）：
+在本仓库根目录（`LC_data_check`）运行（需要带 `openpyxl` 和 `Pillow` 的 Python；浏览器测试需要 Node.js 与已安装的 Microsoft Edge）：
+
+源工作簿、原始名单及已填名单已随仓库保存在 `源数据/抖音罗盘/经营/`。构建与独立校验脚本默认仅从该目录只读读取，不再依赖仓库外的工作目录。若日后只改页面布局，修改 `index.html`、`detail.html`、`assets/app.js` 或 `assets/styles.css` 即可；若改数据口径或源表内容，按以下顺序重建和复核。
 
 ```powershell
 # 1. 读取源工作簿，重建 assets/data.js、截图、映射副本与报告
