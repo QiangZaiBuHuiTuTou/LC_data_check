@@ -16,21 +16,71 @@
     return;
   }
 
-  const pathRows = DATA.rows.filter((row) => row.valid && row.primary);
-  const byRow = new Map(DATA.rows.map((row) => [row.row, row]));
-  const tables = DATA.tables || {};
-  const groups = DATA.pathGroups || [];
-  const lightbox = { rowNumber: null, slot: null, zoom: 1, drag: null };
-  const pageKind = document.body.dataset.page === 'detail' ? 'detail' : 'index';
-  const detailRow = pageKind === 'detail' ? Number(new URLSearchParams(window.location.search).get('row')) : null;
+  const modules = Array.isArray(DATA.modules) ? DATA.modules : [];
+  const legacyParams = new URLSearchParams(window.location.search);
+  if (document.body.dataset.page === 'detail') {
+    const legacyModule = legacyParams.get('module') || 'operation';
+    const legacyRow = Number(legacyParams.get('row')) || 0;
+    window.location.replace('index.html#/detail/' + encodeURIComponent(legacyModule) + '/' + legacyRow);
+    return;
+  }
 
-  function detailHref(rowNumber) {
-    return 'detail.html?row=' + encodeURIComponent(rowNumber);
+  const runtimeIssues = validateRuntimeData();
+  if (runtimeIssues.length > 0) {
+    if (app) {
+      app.innerHTML = '<div class="notfound-card card" role="alert"><h1>数据校验未通过</h1>' +
+        '<p>' + esc(runtimeIssues[0]) + '</p>' +
+        '<p>请同步修改在线表或重新导出数据后刷新本页；页面拒绝显示不一致的数据。</p></div>';
+    }
+    document.title = '数据校验未通过 · 数据对照';
+    return;
+  }
+
+  let pageKind = 'index';
+  let detailModule = null;
+  let detailRowData = null;
+  let savedListScroll = null;
+  let searchOutsideBound = false;
+  const lightbox = { moduleId: null, rowNumber: null, slot: null, zoom: 1, drag: null };
+
+  const globalEntries = [];
+  modules.forEach((module) => {
+    moduleRows(module).forEach((row) => {
+      globalEntries.push({ module: module, row: row });
+    });
+  });
+  const entryByKey = new Map(globalEntries.map((entry) => [entryKey(entry.module, entry.row), entry]));
+
+  function moduleRows(module) {
+    return (module.rows || []).filter((row) => row.valid && row.primary);
+  }
+
+  function entryKey(module, row) {
+    return module.id + ':' + row.row;
+  }
+
+  function detailRoute(module, row) {
+    return '#/detail/' + encodeURIComponent(module.id) + '/' + encodeURIComponent(row.row);
+  }
+
+  function detailHref(module, row) {
+    return detailRoute(module, row);
   }
 
   function indexHref(hash) {
-    const suffix = hash ? '#' + hash : '';
-    return pageKind === 'detail' ? 'index.html' + suffix : (suffix || 'index.html');
+    return hash ? '#' + hash : '#business';
+  }
+
+  function pathAnchorId(module, row) {
+    return 'path-' + module.id + '-' + row.row;
+  }
+
+  function tableAnchorId(module, row) {
+    return 'table-' + module.id + '-' + row.row;
+  }
+
+  function detailSectionId(module, row, slug) {
+    return 'row-' + module.id + '-' + row.row + '-' + slug;
   }
 
   /* -----------------------------------------------------------------------
@@ -64,56 +114,87 @@
     return String(value === null || value === undefined ? '' : value).replace(/[&<>"']/g, (ch) => ESC_MAP[ch]);
   }
 
+  function validateRuntimeData() {
+    const issues = [];
+    modules.forEach((module) => {
+      const groupNames = new Set((module.pathGroups || []).map((group) => group.name));
+      moduleRows(module).forEach((row) => {
+        if (!groupNames.has(row.pathCategory)) {
+          issues.push('路径分类不在 lc_categories 中：' + (row.pathCategory || '（空）') +
+            '（模块 ' + module.id + '，row_id=' + row.row + '）');
+        }
+        if (!module.tables || !Object.prototype.hasOwnProperty.call(module.tables, row.table)) {
+          issues.push('路径引用的子表数据不存在：' + (row.table || '（空）') +
+            '（模块 ' + module.id + '，row_id=' + row.row + '）');
+        }
+      });
+    });
+    return issues;
+  }
+
   function hasText(value) {
     return typeof value === 'string' && value.trim().length > 0;
   }
 
   function emptyValueHtml() {
-    return '<span class="empty-value">源表未填写</span>';
+    return '<span class="empty-value">未填写</span>';
+  }
+
+  function fieldCountHtml(row) {
+    const value = row.stats ? row.stats.fieldCount : null;
+    return value === null || value === undefined
+      ? '<span class="path-field-empty">未填写</span>'
+      : '<b>' + esc(value) + '</b>';
   }
 
   /* -----------------------------------------------------------------------
-     01 · Business entry
+     Business entry
      ----------------------------------------------------------------------- */
 
   function renderBusiness() {
+    const cards = [
+      { key: 'qianchuan', name: '千川', icon: 'megaphone' },
+      { key: 'doudian', name: '抖店', icon: 'shop' },
+      { key: 'compass', name: '抖音罗盘', icon: 'compass' },
+    ];
+
+    const cardsHtml = cards.map((card) => {
+      const activeModules = modules.filter((module) => module.business === card.key);
+      const active = activeModules.length > 0;
+      const status = active
+        ? '<span class="sector-status"><span class="sector-status-dot"></span>当前可浏览</span>'
+        : '';
+      const jumps = active
+        ? '<div class="biz-jumps" aria-label="' + esc(card.name) + '板块入口">' +
+            activeModules.map((module) => {
+              return '<a class="biz-jump" href="#' + esc(module.id) + '"><span>' + esc(module.shortTitle || module.title) + '</span>' + icon('arrowRight', 15) + '</a>';
+            }).join('') +
+          '</div>'
+        : '';
+      return '<article class="sector-card biz-card' + (active ? ' is-active biz-' + card.key : '') + '">' +
+        '<div class="sector-top"><span class="sector-icon">' + icon(card.icon, 22) + '</span>' + status + '</div>' +
+        '<h3>' + card.name + '</h3>' + jumps +
+      '</article>';
+    }).join('');
+
     return '<section class="business-section" id="business" aria-labelledby="business-title">' +
       '<div class="domain-heading business-heading"><h1 id="business-title">业务板块</h1></div>' +
-      '<div class="sector-grid business-grid">' +
-        '<article class="sector-card biz-card">' +
-          '<div class="sector-top"><span class="sector-icon">' + icon('megaphone', 22) + '</span></div>' +
-          '<h3>千川</h3>' +
-        '</article>' +
-        '<article class="sector-card biz-card">' +
-          '<div class="sector-top"><span class="sector-icon">' + icon('shop', 22) + '</span></div>' +
-          '<h3>抖店</h3>' +
-        '</article>' +
-        '<article class="sector-card biz-card is-active biz-compass">' +
-          '<div class="sector-top">' +
-            '<span class="sector-icon">' + icon('compass', 22) + '</span>' +
-            '<span class="sector-status"><span class="sector-status-dot"></span>当前可浏览</span>' +
-          '</div>' +
-          '<h3>抖音罗盘</h3>' +
-          '<div class="biz-jumps" aria-label="抖音罗盘板块入口">' +
-            '<a class="biz-jump" href="#strategy"><span>策略</span>' + icon('arrowRight', 15) + '</a>' +
-            '<a class="biz-jump" href="#operation"><span>经营</span>' + icon('arrowRight', 15) + '</a>' +
-          '</div>' +
-        '</article>' +
-      '</div>' +
+      '<div class="sector-grid business-grid">' + cardsHtml + '</div>' +
     '</section>';
   }
 
   /* -----------------------------------------------------------------------
-     02 · 抖音罗盘 · 经营
+     Index sections
      ----------------------------------------------------------------------- */
 
-  function renderCategoryGroup(group) {
-    const rows = pathRows.filter((row) => row.pathCategory === group.name);
+  function renderCategoryGroup(module, group) {
+    const rows = moduleRows(module).filter((row) => row.pathCategory === group.name);
     if (rows.length === 0) return '';
 
-    const entries = rows.map(renderPathLink).join('');
+    const entries = rows.map((row) => renderPathLink(module, row)).join('');
+    const label = module.title + ' · ' + group.name;
 
-    return '<section class="category-block" aria-label="' + esc(group.name) + '路径分类">' +
+    return '<section class="category-block" aria-label="' + esc(label) + '路径分类">' +
       '<div class="category-head">' +
         '<h3>' + esc(group.name) + '</h3>' +
         '<span class="category-count"><b>' + rows.length + '</b> 条路径</span>' +
@@ -122,19 +203,44 @@
     '</section>';
   }
 
-  function renderPathLink(row) {
-    const stats = row.stats || {};
-    const fieldCount = stats.fieldCount;
-    const fieldValue = fieldCount === null || fieldCount === undefined
-      ? '<span class="path-field-empty">未填写</span>'
-      : '<b>' + esc(fieldCount) + '</b>';
-
-    return '<a class="path-link" id="path-' + row.row + '" data-path-link="' + row.row + '" href="' + detailHref(row.row) + '" aria-label="查看路径详情：' + esc(row.path) + '">' +
+  function renderPathLink(module, row) {
+    const anchor = pathAnchorId(module, row);
+    return '<a class="path-link" id="' + esc(anchor) + '" data-path-link="' + esc(entryKey(module, row)) + '" href="' + detailHref(module, row) + '" aria-label="查看路径详情：' + esc(module.title + '，' + row.path) + '">' +
       '<span class="path-link-icon">' + icon('table', 18) + '</span>' +
       '<span class="path-link-name">' + esc(row.path) + '</span>' +
-      '<span class="path-link-field">字段数 ' + fieldValue + '</span>' +
+      '<span class="path-link-field">字段数 ' + fieldCountHtml(row) + '</span>' +
     '</a>';
   }
+
+  function renderModule(module) {
+    const rows = moduleRows(module);
+    const directory = (module.pathGroups || [])
+      .map((group) => renderCategoryGroup(module, group))
+      .filter(Boolean)
+      .join('');
+    const body = rows.length > 0
+      ? '<div class="category-index" aria-label="' + esc(module.title) + '路径分类">' + directory + '</div>'
+      : '<div class="strategy-placeholder">暂无数据</div>';
+
+    return '<section class="domain-section module-domain ' + esc(module.id) + '-domain" id="' + esc(module.id) + '" aria-labelledby="' + esc(module.id) + '-title" data-module-section="' + esc(module.id) + '">' +
+      '<div class="domain-heading"><h2 id="' + esc(module.id) + '-title">' + esc(module.title) + '</h2></div>' +
+      body +
+    '</section>';
+  }
+
+  function renderEmptyDomain(id, title) {
+    return '<section class="domain-section empty-domain" id="' + esc(id) + '" aria-labelledby="' + esc(id) + '-title">' +
+      '<div class="domain-heading"><h2 id="' + esc(id) + '-title">' + title + '</h2><span class="inline-empty">暂无数据</span></div>' +
+    '</section>';
+  }
+
+  function renderDirectoryControls() {
+    return '<div class="directory-controls">' + renderPathSearch() + renderCategoryNav() + '</div>';
+  }
+
+  /* -----------------------------------------------------------------------
+     Detail content
+     ----------------------------------------------------------------------- */
 
   function compareValue(value) {
     return hasText(value) ? esc(value) : emptyValueHtml();
@@ -142,52 +248,47 @@
 
   function compareCol(label, source, value) {
     return '<div class="compare-col">' +
-      '<div class="compare-label"><span>' + label + '</span><span class="source-pill">' + source + '</span></div>' +
+      '<div class="compare-label"><span>' + esc(label) + '</span><span class="source-pill">' + esc(source) + '</span></div>' +
       '<div class="compare-value"><span class="compare-value-text">' + compareValue(value) + '</span></div>' +
     '</div>';
   }
 
-  function shotCard(row, slot) {
+  function shotCard(module, row, slot) {
     const url = row.screenshots ? row.screenshots[slot] : null;
+    if (!url) return '';
     const label = slot === 'A' ? '截图 A' : '截图 B';
     const tag = slot === 'A' ? 'A' : 'B';
-
-    if (!url) {
-      return '<figure class="shot-card is-missing">' +
-        '<div class="shot-head"><span class="shot-tag">' + tag + '</span><figcaption>' + label + '</figcaption><span class="shot-head-hint">源表未提供</span></div>' +
-        '<div class="shot-empty">' + icon('image', 30) + '<strong>暂无' + label + '</strong><span>主表该行未嵌入 ' + tag + ' 列图片</span></div>' +
-      '</figure>';
-    }
+    const pageName = module.business === 'doudian' ? '抖店页面' : '平台页面';
 
     return '<figure class="shot-card">' +
-      '<div class="shot-head"><span class="shot-tag">' + tag + '</span><figcaption>' + label + ' · 平台页面</figcaption><span class="shot-head-hint">点击放大</span></div>' +
-      '<button class="shot-open" type="button" data-action="lightbox" data-shot-row="' + row.row + '" data-shot-slot="' + tag + '" aria-label="放大查看 ' + esc(row.path) + ' 的' + label + '">' +
-        '<div class="shot-image-wrap"><img src="' + esc(url) + '" alt="' + esc(row.path) + ' ' + label + '" loading="lazy" decoding="async"></div>' +
+      '<div class="shot-head"><span class="shot-tag">' + tag + '</span><figcaption>' + label + ' · ' + pageName + '</figcaption><span class="shot-head-hint">点击放大</span></div>' +
+      '<button class="shot-open" type="button" data-action="lightbox" data-shot-module="' + esc(module.id) + '" data-shot-row="' + row.row + '" data-shot-slot="' + tag + '" aria-label="放大查看 ' + esc(module.title + '，' + row.path) + ' 的' + label + '">' +
+        '<div class="shot-image-wrap"><img src="' + esc(url) + '" alt="' + esc(row.path + ' ' + label) + '" loading="lazy" decoding="async"></div>' +
         '<span class="shot-zoom">' + icon('zoom', 14) + '放大查看</span>' +
       '</button>' +
     '</figure>';
   }
 
-  function detailSection(row, number, slug, title, subtitle, body, extraHtml) {
-    const id = 'row-' + row.row + '-' + slug;
+  function detailSection(module, row, number, slug, title, subtitle, body, extraHtml) {
+    const id = detailSectionId(module, row, slug);
     const hasExtra = Boolean(extraHtml);
     const extra = hasExtra ? '<div class="section-head-extra">' + extraHtml + '</div>' : '';
-    return '<section class="detail-section card" id="' + id + '" aria-labelledby="' + id + '-title">' +
+    return '<section class="detail-section card" id="' + esc(id) + '" aria-labelledby="' + esc(id) + '-title">' +
       '<div class="section-head-inner' + (hasExtra ? ' has-head-extra' : '') + '">' +
         '<span class="section-number" aria-hidden="true">' + number + '</span>' +
-        '<div class="section-heading-copy"><h2 id="' + id + '-title">' + title + '</h2>' +
+        '<div class="section-heading-copy"><h2 id="' + esc(id) + '-title">' + title + '</h2>' +
           (subtitle ? '<p>' + subtitle + '</p>' : '') +
-        '</div>' +
-        extra +
-      '</div>' +
-      body +
+        '</div>' + extra +
+      '</div>' + body +
     '</section>';
   }
 
-  function inlineTableHtml(row) {
+  function inlineTableHtml(module, row) {
+    const tables = module.tables || {};
     const table = tables[row.table];
+    const wrapperId = tableAnchorId(module, row);
     if (!table) {
-      return '<div class="inline-table-missing" id="table-' + row.row + '">源表未提供对应子表</div>';
+      return '<div class="inline-table-missing" id="' + esc(wrapperId) + '">源表未提供对应子表</div>';
     }
 
     const headers = Array.isArray(table.headers) ? table.headers : [];
@@ -214,7 +315,7 @@
       }).join('');
     }
 
-    return '<div class="inline-table-wrap" id="table-' + row.row + '">' +
+    return '<div class="inline-table-wrap" id="' + esc(wrapperId) + '">' +
       '<div class="table-scroll" tabindex="0" role="region" aria-label="' + esc(row.table) + ' 子表数据，可滚动查看">' +
         '<table class="data-table">' +
           '<caption class="sr-only">' + esc(row.table) + ' 的原始子表内容，共 ' + rows.length + ' 行、' + headers.length + ' 列</caption>' +
@@ -225,137 +326,143 @@
     '</div>';
   }
 
-  function renderPathEntry(row) {
+  function renderPathEntry(module, row) {
     const evidence = row.evidence || {};
     const rollback = row.rollback || {};
-    const stats = row.stats || {};
-    const fieldCount = stats.fieldCount;
-    const fieldValue = fieldCount === null || fieldCount === undefined
-      ? '<span class="path-field-empty">未填写</span>'
-      : '<b>' + esc(fieldCount) + '</b>';
-
-    const evidenceBody = '<div class="evidence-grid" data-equal-height-row>' + shotCard(row, 'A') + shotCard(row, 'B') + '</div>';
+    const labels = module.labels || {};
+    const anchor = pathAnchorId(module, row);
+    const availableSlots = ['A', 'B'].filter((slot) => Boolean(row.screenshots && row.screenshots[slot]));
+    let evidenceBody;
+    if (availableSlots.length > 0) {
+      evidenceBody = '<div class="evidence-grid' + (availableSlots.length === 1 ? ' is-single' : '') + '" data-equal-height-row>' +
+        availableSlots.map((slot) => shotCard(module, row, slot)).join('') +
+      '</div>';
+    } else {
+      evidenceBody = '<div class="shot-none-note">' + icon('image', 22) + '<span>源表未提供该路径的截图</span></div>';
+    }
 
     const compareBody = '<div class="compare compare-3" data-equal-height-row>' +
-      compareCol('BBI采集维度', '来源于 date_type', evidence.bbiDimension) +
-      compareCol('平台支持的数据维度', '来源于罗盘页面', evidence.platformDimension) +
-      compareCol('备注', '主表备注', evidence.remark) +
+      compareCol(labels.bbiDimension || 'BBI采集维度', 'BBI采集口径', evidence.bbiDimension) +
+      compareCol(labels.platformDimension || '平台采集维度', labels.platformSource || '来源于源表', evidence.platformDimension) +
+      compareCol(labels.remark || '备注', '主表备注', evidence.remark) +
     '</div>';
 
     const rollbackBody = '<div class="compare compare-2" data-equal-height-row>' +
-      compareCol('BBI当前回滚周期', '数仓真实数据', rollback.bbi) +
-      compareCol('平台的数据回滚周期', '罗盘页面字段解释', rollback.platform) +
+      compareCol(labels.bbiRollback || 'BBI当前回滚周期', '数仓真实数据', rollback.bbi) +
+      compareCol(labels.platformRollback || '平台当前回滚周期', labels.platformRollbackSource || '源表字段解释', rollback.platform) +
     '</div>';
 
-    const tableNameHtml = '<a class="table-link table-name-link table-head-link" href="#table-' + row.row + '" data-table-row="' + row.row + '">' +
+    const tableNameHtml = '<a class="table-link table-name-link table-head-link" href="#' + esc(tableAnchorId(module, row)) + '" data-table-key="' + esc(entryKey(module, row)) + '">' +
       '<code>' + esc(row.table) + '</code>' +
     '</a>';
 
-    return '<article class="path-entry" id="path-' + row.row + '" data-detail-for="' + row.row + '" aria-labelledby="path-' + row.row + '-title">' +
+    const evidenceSubtitle = availableSlots.length === 0
+      ? '主表该行没有嵌入截图字段；这里仅保留一条说明，不显示无图字段占位卡。'
+      : '仅展示源表实际嵌入的截图字段。两张都有时并排显示，只有一张时居中显示；点击截图可放大、缩放并拖动查看。';
+
+    return '<article class="path-entry" id="' + esc(anchor) + '" data-detail-key="' + esc(entryKey(module, row)) + '" data-module-entry="' + esc(module.id) + '" data-row-entry="' + row.row + '" aria-labelledby="' + esc(anchor) + '-title">' +
       '<header class="path-entry-head">' +
         '<span class="path-entry-icon">' + icon('table', 18) + '</span>' +
-        '<h4 class="path-entry-name" id="path-' + row.row + '-title">' + esc(row.path) + '</h4>' +
-        '<span class="path-entry-field">字段数 ' + fieldValue + '</span>' +
+        '<h4 class="path-entry-name" id="' + esc(anchor) + '-title">' + esc(row.path) + '</h4>' +
+        '<span class="path-entry-field">字段数 ' + fieldCountHtml(row) + '</span>' +
       '</header>' +
       '<div class="detail-sections">' +
-        detailSection(row, '01', 'evidence', '截图证据区', '先看平台原始页面。截图来自主表嵌入的图片对象；点击任意截图可放大、缩放并拖动查看。', evidenceBody) +
-        detailSection(row, '02', 'caliber', '口径对照区', '三列对照 BBI 采集维度、平台支持的数据维度与备注，保留源表换行。', compareBody) +
-        detailSection(row, '03', 'rollback', '回滚周期区', '数仓侧当前回滚周期与罗盘页面字段解释并列展示，不混用口径。', rollbackBody) +
-        detailSection(row, '04', 'objects', '新版表名', '', inlineTableHtml(row), tableNameHtml) +
+        detailSection(module, row, '01', 'evidence', '截图证据区', evidenceSubtitle, evidenceBody) +
+        detailSection(module, row, '02', 'caliber', '口径对照区', labels.compareSubtitle || '三列对照，保留源表换行。', compareBody) +
+        detailSection(module, row, '03', 'rollback', '回滚周期区', labels.rollbackSubtitle || '数仓侧当前回滚周期与平台当前回滚周期并列展示，不混用口径。', rollbackBody) +
+        detailSection(module, row, '04', 'objects', labels.tableTitle || '表名', '', inlineTableHtml(module, row), tableNameHtml) +
       '</div>' +
     '</article>';
   }
 
+  /* -----------------------------------------------------------------------
+     Search and navigation
+     ----------------------------------------------------------------------- */
+
   function renderPathSearch() {
-    return '<div class="path-search" data-path-search role="search" aria-label="经营路径搜索">' +
+    return '<div class="path-search" data-path-search role="search" aria-label="跨模块路径搜索">' +
       '<div class="path-search-box">' +
         '<span class="path-search-icon">' + icon('search', 18) + '</span>' +
-        '<label class="sr-only" for="path-search-input">搜索当前展示的有效路径</label>' +
-        '<input class="path-search-input" id="path-search-input" type="search" placeholder="搜索路径（原样匹配）" autocomplete="off" autocapitalize="off" spellcheck="false" aria-controls="path-search-results" aria-describedby="path-search-hint" aria-expanded="false">' +
+        '<label class="sr-only" for="path-search-input">搜索全部展示的有效路径</label>' +
+        '<input class="path-search-input" id="path-search-input" type="search" placeholder="搜索全部板块路径" autocomplete="off" autocapitalize="off" spellcheck="false" aria-controls="path-search-results" aria-describedby="path-search-hint" aria-expanded="false">' +
       '</div>' +
-      '<p class="path-search-hint" id="path-search-hint">原样匹配 · 区分大小写和空格</p>' +
+      '<p class="path-search-hint" id="path-search-hint">跨板块原样匹配 · 区分大小写和空格</p>' +
       '<div class="path-search-results" id="path-search-results" hidden></div>' +
     '</div>';
   }
 
   function renderCategoryNav() {
-    const items = groups
-      .map((group) => ({
-        group: group,
-        rows: pathRows.filter((row) => row.pathCategory === group.name),
-      }))
-      .filter((item) => item.rows.length > 0);
+    let categoryIndex = 0;
+    let categoryCount = 0;
+    const navModules = [];
+    const groupsHtml = modules.map((module) => {
+      const items = (module.pathGroups || [])
+        .map((group) => ({
+          group: group,
+          rows: moduleRows(module).filter((row) => row.pathCategory === group.name),
+        }))
+        .filter((item) => item.rows.length > 0);
+      if (items.length === 0) return '';
+      navModules.push(module);
+      categoryCount += items.length;
 
-    const links = items.map((item, index) => {
-      const first = item.rows[0];
-      const label = item.group.name;
-      return '<li>' +
-        '<a class="category-nav-link" href="' + indexHref('path-' + first.row) + '" data-category-nav-link="' + esc(label) + '" title="跳转到「' + esc(label) + '」的第一条路径" aria-label="' + esc(label) + '，' + item.rows.length + ' 条路径，跳到第一条">' +
-          '<span class="category-nav-number" aria-hidden="true">' + String(index + 1).padStart(2, '0') + '</span>' +
-          '<span class="category-nav-name">' + esc(label) + '</span>' +
-          '<span class="category-nav-count" aria-hidden="true">' + item.rows.length + '</span>' +
-        '</a>' +
+      const links = items.map((item) => {
+        categoryIndex += 1;
+        const first = item.rows[0];
+        const label = item.group.name;
+        return '<li>' +
+          '<a class="category-nav-link" href="' + indexHref(pathAnchorId(module, first)) + '" data-category-nav-link="' + esc(module.id + ':' + label) + '" title="跳转到「' + esc(module.title + ' · ' + label) + '」的第一条路径" aria-label="' + esc(module.title + '，' + label) + '，' + item.rows.length + ' 条路径，跳到第一条">' +
+            '<span class="category-nav-number" aria-hidden="true">' + String(categoryIndex).padStart(2, '0') + '</span>' +
+            '<span class="category-nav-name">' + esc(label) + '</span>' +
+            '<span class="category-nav-count" aria-hidden="true">' + item.rows.length + '</span>' +
+          '</a>' +
+        '</li>';
+      }).join('');
+
+      return '<li class="category-nav-group">' +
+        '<div class="category-nav-module"><span class="category-nav-module-name">' + esc(module.title) + '</span><span class="category-nav-module-count">' + moduleRows(module).length + '</span></div>' +
+        '<ol class="category-nav-sublist">' + links + '</ol>' +
       '</li>';
-    }).join('');
+    }).filter(Boolean).join('');
 
-    return '<nav class="category-nav" data-category-nav aria-label="第三级路径板块导航">' +
+    return '<nav class="category-nav multi-module-category-nav" data-category-nav aria-label="全部模块的路径分类导航">' +
       '<div class="category-nav-head">' +
         '<span class="category-nav-kicker">路径板块</span>' +
-        '<span class="category-nav-total">' + items.length + ' 个板块</span>' +
+        '<span class="category-nav-total">' + navModules.length + ' 个板块 · ' + categoryCount + ' 个分类</span>' +
       '</div>' +
-      '<ol class="category-nav-list">' + links + '</ol>' +
+      '<ol class="category-nav-list">' + groupsHtml + '</ol>' +
     '</nav>';
   }
 
-  function renderOperation() {
-    const directory = groups.map(renderCategoryGroup).filter(Boolean).join('');
-
-    return '<section class="domain-section operation-domain" id="operation" aria-labelledby="operation-title">' +
-      '<div class="domain-heading"><h2 id="operation-title">抖音罗盘·经营</h2></div>' +
-      renderPathSearch() +
-      renderCategoryNav() +
-      '<div class="category-index" aria-label="经营路径分类">' + directory + '</div>' +
-    '</section>';
+  function renderFootnote() {
+    return '<p class="detail-footnote"><span class="footnote-icon">' + icon('info', 15) + '</span><span>本页呈现各模块主表代表记录的原值。有效路径优先采用符合路径形态的二级路径，否则回退路径；同一有效路径只展示一个代表记录及对应子表。截图只展示源表实际嵌入的字段；空白口径、周期、统计与表名显示为“未填写”，不按 0 或推测值处理。</span></p>';
   }
 
   /* -----------------------------------------------------------------------
-     03 · Other domains in the same single page
+     Pages
      ----------------------------------------------------------------------- */
 
-  function renderStrategy() {
-    return '<section class="domain-section strategy-domain" id="strategy" aria-labelledby="strategy-title">' +
-      '<div class="domain-heading"><h2 id="strategy-title">抖音罗盘·策略</h2></div>' +
-      '<div class="strategy-placeholder">暂无数据</div>' +
-    '</section>';
-  }
-
-  function renderEmptyDomain(id, title) {
-    return '<section class="domain-section empty-domain" id="' + id + '" aria-labelledby="' + id + '-title">' +
-      '<div class="domain-heading"><h2 id="' + id + '-title">' + title + '</h2><span class="inline-empty">暂无数据</span></div>' +
-    '</section>';
-  }
-
-  function renderFootnote() {
-    return '<p class="detail-footnote"><span class="footnote-icon">' + icon('info', 15) + '</span><span>本页只呈现主表代表记录的原值。空白口径、周期、统计与表名均显示为“未填写”，不按 0 或推测值处理；有效路径按「二级路径」优先、为空回退「路径」取值，同一有效路径只展示一个代表记录及对应子表。</span></p>';
-  }
-
   function renderDetailPage() {
-    const row = byRow.get(detailRow);
-    const validRow = row && row.valid && row.primary;
-    const backHref = indexHref(validRow ? 'path-' + row.row : 'operation');
-    const backLink = '<a class="detail-back-link" href="' + backHref + '">' + icon('arrowRight', 15) + '<span>返回经营总览</span></a>';
+    const validRow = Boolean(detailModule && detailRowData);
+    const moduleTitle = detailModule ? detailModule.title : '路径详情';
+    const backHash = validRow
+      ? pathAnchorId(detailModule, detailRowData)
+      : (detailModule ? detailModule.id : 'business');
+    const backLabel = detailModule ? '返回' + detailModule.title + '总览' : '返回首页';
+    const backLink = '<a class="detail-back-link" href="' + indexHref(backHash) + '">' + icon('arrowRight', 15) + '<span>' + esc(backLabel) + '</span></a>';
     const detail = validRow
       ? '<div class="detail-page-main">' +
           '<div class="detail-page-bar">' + backLink + '</div>' +
-          renderPathEntry(row) +
+          renderPathEntry(detailModule, detailRowData) +
         '</div>'
       : '<div class="detail-page-main detail-page-missing">' +
-          '<div class="notfound-card card"><h1>未找到该路径</h1><p>请从经营总览选择一条路径查看详情。</p>' + backLink + '</div>' +
+          '<div class="notfound-card card"><h1>未找到该路径</h1><p>请从路径总览选择一条有效路径查看详情。</p>' + backLink + '</div>' +
         '</div>';
+    const sectionId = detailModule ? ' id="' + esc(detailModule.id) + '"' : '';
 
     return '<div class="single-page-shell detail-page-shell">' +
-      '<section class="domain-section operation-domain detail-domain" id="operation" aria-labelledby="operation-title">' +
-        '<div class="domain-heading"><h2 id="operation-title">抖音罗盘·经营</h2></div>' +
+      '<section class="domain-section detail-domain' + (detailModule ? ' ' + esc(detailModule.id) + '-domain' : '') + '"' + sectionId + ' aria-labelledby="active-module-title">' +
+        '<div class="domain-heading"><h2 id="active-module-title">' + esc(moduleTitle) + '</h2></div>' +
         renderPathSearch() +
         renderCategoryNav() +
         detail +
@@ -367,14 +474,15 @@
   function renderPage() {
     if (pageKind === 'detail') return renderDetailPage();
 
-    return '<div class="single-page-shell">' +
-      renderBusiness() +
-      renderOperation() +
-      renderStrategy() +
-      renderEmptyDomain('doudian', '抖店') +
-      renderEmptyDomain('qianchuan', '千川') +
-    '</div>' +
-    renderFootnote();
+    let content = renderBusiness();
+    if (modules.length > 0) {
+      content += renderDirectoryControls();
+      content += modules.map(renderModule).join('');
+    }
+    if (!modules.some((module) => module.business === 'qianchuan')) {
+      content += renderEmptyDomain('qianchuan', '千川');
+    }
+    return '<div class="single-page-shell">' + content + '</div>';
   }
 
   /* -----------------------------------------------------------------------
@@ -392,12 +500,15 @@
       input.setAttribute('aria-expanded', 'false');
     }
 
-    function resultHtml(row, query) {
+    function resultHtml(entry, query) {
+      const row = entry.row;
       const index = row.path.indexOf(query);
       const before = esc(row.path.slice(0, index));
       const match = esc(row.path.slice(index, index + query.length));
       const after = esc(row.path.slice(index + query.length));
-      return '<button class="path-search-result" type="button" data-search-row="' + row.row + '">' +
+      const scope = entry.module.shortTitle || entry.module.title;
+      return '<button class="path-search-result" type="button" data-search-module="' + esc(entry.module.id) + '" data-search-row="' + row.row + '">' +
+        '<span class="path-search-result-scope">' + esc(scope) + '</span>' +
         '<span class="path-search-result-text">' + before + '<mark class="path-search-mark">' + match + '</mark>' + after + '</span>' +
         icon('arrowRight', 14, 'path-search-result-arrow') +
       '</button>';
@@ -411,10 +522,10 @@
         return;
       }
 
-      const matches = pathRows.filter((row) => row.path.includes(query));
+      const matches = globalEntries.filter((entry) => entry.row.path.includes(query));
       const list = matches.length === 0
         ? '<div class="path-search-empty">未找到包含该内容的路径</div>'
-        : '<div class="path-search-list">' + matches.map((row) => resultHtml(row, query)).join('') + '</div>';
+        : '<div class="path-search-list">' + matches.map((entry) => resultHtml(entry, query)).join('') + '</div>';
       results.innerHTML = '<div class="path-search-head">' +
           '<span class="path-search-count" aria-live="polite">匹配路径 · <b>' + matches.length + '</b> 条</span>' +
           '<button class="path-search-close" type="button" data-search-close aria-label="关闭搜索结果">' + icon('close', 14) + '</button>' +
@@ -427,18 +538,18 @@
       if (input.value.length > 0) renderResults();
     }
 
-    function selectResult(rowNumber) {
-      const row = byRow.get(Number(rowNumber));
-      if (!row) return;
+    function selectResult(moduleId, rowNumber) {
+      const entry = entryByKey.get(moduleId + ':' + Number(rowNumber));
+      if (!entry) return;
       input.value = '';
       results.innerHTML = '';
       closeResults();
-      if (pageKind === 'detail' && row.row === detailRow) {
-        const target = document.getElementById('path-' + row.row);
+      if (pageKind === 'detail' && detailModule && detailRowData && entry.module.id === detailModule.id && entry.row.row === detailRowData.row) {
+        const target = document.getElementById(pathAnchorId(entry.module, entry.row));
         if (target) target.scrollIntoView({ block: 'start' });
         return;
       }
-      window.location.href = detailHref(row.row);
+      window.location.hash = detailRoute(entry.module, entry.row);
     }
 
     input.addEventListener('input', renderResults);
@@ -461,13 +572,23 @@
         return;
       }
       const result = host.closest('[data-search-row]');
-      if (result) selectResult(result.dataset.searchRow);
+      if (result) selectResult(result.dataset.searchModule, result.dataset.searchRow);
     });
 
-    document.addEventListener('click', function (event) {
-      if (results.hidden) return;
-      if (event.target instanceof Node && !root.contains(event.target)) closeResults();
-    });
+    if (!searchOutsideBound) {
+      document.addEventListener('click', function (event) {
+        const liveRoot = app.querySelector('[data-path-search]');
+        if (!liveRoot) return;
+        const liveResults = liveRoot.querySelector('.path-search-results');
+        const liveInput = liveRoot.querySelector('.path-search-input');
+        if (!liveResults || !liveInput || liveResults.hidden) return;
+        if (event.target instanceof Node && !liveRoot.contains(event.target)) {
+          liveResults.hidden = true;
+          liveInput.setAttribute('aria-expanded', 'false');
+        }
+      });
+      searchOutsideBound = true;
+    }
   }
 
   /* -----------------------------------------------------------------------
@@ -493,11 +614,13 @@
     document.body.classList.toggle('modal-open', lightboxDialog.open);
   }
 
-  function openLightbox(rowNumber, slot) {
-    const row = byRow.get(Number(rowNumber));
+  function openLightbox(moduleId, rowNumber, slot) {
+    const module = modules.find((item) => item.id === moduleId);
+    const row = module ? moduleRows(module).find((item) => item.row === Number(rowNumber)) : null;
     const url = row && row.screenshots ? row.screenshots[slot] : null;
-    if (!row || !url) return;
+    if (!module || !row || !url) return;
 
+    lightbox.moduleId = module.id;
     lightbox.rowNumber = row.row;
     lightbox.slot = slot;
     lightbox.zoom = 1;
@@ -506,7 +629,7 @@
     lightboxImg.src = url;
     lightboxImg.alt = row.path + ' ' + (slot === 'A' ? '截图 A' : '截图 B');
     document.getElementById('lightbox-title').textContent = row.path;
-    document.getElementById('lightbox-caption').textContent = '截图 ' + slot + ' · 平台原始页面，可放大查看细节';
+    document.getElementById('lightbox-caption').textContent = module.title + ' · 截图 ' + slot + ' · 平台原始页面，可放大查看细节';
     applyZoom();
 
     if (!lightboxDialog.open) lightboxDialog.showModal();
@@ -580,7 +703,7 @@
       const action = target.dataset.action;
 
       if (action === 'lightbox') {
-        openLightbox(target.dataset.shotRow, target.dataset.shotSlot);
+        openLightbox(target.dataset.shotModule, target.dataset.shotRow, target.dataset.shotSlot);
       } else if (action === 'zoom-in') {
         changeZoom(0.5);
       } else if (action === 'zoom-out') {
@@ -598,6 +721,7 @@
 
     lightboxDialog.addEventListener('close', function () {
       lightboxImg.removeAttribute('src');
+      lightbox.moduleId = null;
       lightbox.rowNumber = null;
       lightbox.slot = null;
       lightbox.zoom = 1;
@@ -611,68 +735,74 @@
      Equal-height cards in the same row
      ----------------------------------------------------------------------- */
 
+  let heightFrame = 0;
+  let heightGrids = [];
+  let heightWidths = new WeakMap();
+  let heightObserver = null;
+  let heightEventsBound = false;
+
+  function syncEqualHeightRows() {
+    heightGrids.forEach((grid) => {
+      const cards = Array.from(grid.children).filter((child) => child instanceof HTMLElement);
+      cards.forEach((card) => card.style.removeProperty('min-height'));
+
+      const rows = [];
+      cards.forEach((card) => {
+        const top = card.getBoundingClientRect().top;
+        const row = rows.find((item) => Math.abs(item.top - top) <= 1);
+        if (row) row.cards.push(card);
+        else rows.push({ top: top, cards: [card] });
+      });
+
+      rows.forEach((row) => {
+        if (row.cards.length < 2) return;
+        const maxHeight = Math.max(...row.cards.map((card) => card.getBoundingClientRect().height));
+        const targetHeight = Math.ceil(maxHeight) + 'px';
+        row.cards.forEach((card) => { card.style.minHeight = targetHeight; });
+      });
+    });
+  }
+
+  function scheduleHeightSync() {
+    if (heightFrame) return;
+    heightFrame = window.requestAnimationFrame(function () {
+      heightFrame = 0;
+      syncEqualHeightRows();
+    });
+  }
+
   function bindEqualHeightRows() {
-    const grids = Array.from(app.querySelectorAll('[data-equal-height-row]'));
-    if (grids.length === 0) return;
-
-    let frame = 0;
-    const knownWidths = new WeakMap();
-    grids.forEach((grid) => knownWidths.set(grid, grid.getBoundingClientRect().width));
-
-    function syncEqualHeightRows() {
-      grids.forEach((grid) => {
-        const cards = Array.from(grid.children).filter((child) => child instanceof HTMLElement);
-        cards.forEach((card) => card.style.removeProperty('min-height'));
-
-        const rows = [];
-        cards.forEach((card) => {
-          const top = card.getBoundingClientRect().top;
-          const row = rows.find((item) => Math.abs(item.top - top) <= 1);
-          if (row) row.cards.push(card);
-          else rows.push({ top, cards: [card] });
-        });
-
-        rows.forEach((row) => {
-          if (row.cards.length < 2) return;
-          const maxHeight = Math.max(...row.cards.map((card) => card.getBoundingClientRect().height));
-          const targetHeight = Math.ceil(maxHeight) + 'px';
-          row.cards.forEach((card) => { card.style.minHeight = targetHeight; });
-        });
-      });
+    heightGrids = Array.from(app.querySelectorAll('[data-equal-height-row]'));
+    heightWidths = new WeakMap();
+    heightGrids.forEach((grid) => heightWidths.set(grid, grid.getBoundingClientRect().width));
+    if (heightObserver) {
+      heightObserver.disconnect();
+      heightObserver = null;
     }
-
-    function scheduleHeightSync() {
-      if (frame) return;
-      frame = window.requestAnimationFrame(function () {
-        frame = 0;
-        syncEqualHeightRows();
-      });
+    if (!heightEventsBound) {
+      window.addEventListener('resize', scheduleHeightSync, { passive: true });
+      window.addEventListener('load', scheduleHeightSync);
+      app.addEventListener('load', scheduleHeightSync, true);
+      if (document.fonts && document.fonts.ready) document.fonts.ready.then(scheduleHeightSync);
+      heightEventsBound = true;
     }
-
-    scheduleHeightSync();
-    window.addEventListener('resize', scheduleHeightSync, { passive: true });
-    window.addEventListener('load', scheduleHeightSync);
-    app.addEventListener('load', scheduleHeightSync, true);
-
-    if (document.fonts && document.fonts.ready) {
-      document.fonts.ready.then(scheduleHeightSync);
-    }
-
+    if (heightGrids.length === 0) return;
     if ('ResizeObserver' in window) {
-      const observer = new ResizeObserver(function (entries) {
+      heightObserver = new ResizeObserver(function (entries) {
         let widthChanged = false;
         entries.forEach((entry) => {
-          const previous = knownWidths.get(entry.target);
+          const previous = heightWidths.get(entry.target);
           const width = entry.contentRect.width;
           if (previous === undefined || Math.abs(previous - width) > 0.5) {
-            knownWidths.set(entry.target, width);
+            heightWidths.set(entry.target, width);
             widthChanged = true;
           }
         });
         if (widthChanged) scheduleHeightSync();
       });
-      grids.forEach((grid) => observer.observe(grid));
+      heightGrids.forEach((grid) => heightObserver.observe(grid));
     }
+    scheduleHeightSync();
   }
 
   /* -----------------------------------------------------------------------
@@ -680,7 +810,7 @@
      ----------------------------------------------------------------------- */
 
   function scrollToInitialHash() {
-    if (!window.location.hash) return;
+    if (!window.location.hash || window.location.hash.indexOf('#/') === 0) return;
     let target = null;
     try {
       target = document.getElementById(decodeURIComponent(window.location.hash.slice(1)));
@@ -690,18 +820,70 @@
     if (target) target.scrollIntoView({ block: 'start' });
   }
 
-  try {
-    app.innerHTML = renderPage();
-  } catch (error) {
-    app.innerHTML = '<div class="notfound-card card"><h1>页面渲染失败</h1><p>请重新生成原型数据后再试。</p></div>';
-    throw error;
+  function parseDetailHash() {
+    const match = /^#\/detail\/([^/]+)\/(\d+)$/.exec(window.location.hash);
+    if (!match) return null;
+    let requestedId = '';
+    try { requestedId = decodeURIComponent(match[1]); } catch (error) { requestedId = ''; }
+    const module = modules.find((item) => item.id === requestedId) || null;
+    const row = module ? moduleRows(module).find((item) => item.row === Number(match[2])) : null;
+    return { module: module, row: row || null };
   }
-  if (pageKind === 'detail') {
-    const current = byRow.get(detailRow);
-    document.title = (current && current.valid && current.primary ? current.path : '未找到路径') + ' · 抖音罗盘·数据对照';
+
+  function scrollToCurrentHash() {
+    if (!window.location.hash || window.location.hash.indexOf('#/') === 0) return;
+    let target = null;
+    try { target = document.getElementById(decodeURIComponent(window.location.hash.slice(1))); } catch (error) { target = null; }
+    if (target) target.scrollIntoView({ block: 'start' });
   }
+
+  function renderRoute(options) {
+    const hash = window.location.hash;
+    const wantsDetail = hash.indexOf('#/detail/') === 0;
+    const nextKind = wantsDetail ? 'detail' : 'index';
+    const parsed = wantsDetail ? parseDetailHash() : null;
+    const fromIndexToDetail = nextKind === 'detail' && pageKind === 'index' && options && options.rememberScroll;
+    if (fromIndexToDetail) savedListScroll = { x: window.scrollX, y: window.scrollY };
+
+    pageKind = nextKind;
+    detailModule = parsed && parsed.module ? parsed.module : null;
+    detailRowData = parsed && parsed.row ? parsed.row : null;
+    document.body.dataset.page = pageKind;
+
+    try {
+      app.innerHTML = renderPage();
+    } catch (error) {
+      app.innerHTML = '<div class="notfound-card card"><h1>页面渲染失败</h1><p>请重新生成原型数据后再试。</p></div>';
+      throw error;
+    }
+    if (pageKind === 'detail') {
+      document.title = (detailRowData ? detailRowData.path : '未找到路径') + ' · ' + (detailModule ? detailModule.title : '路径详情') + ' · 数据对照';
+    } else {
+      document.title = '数据对照 · 抖音罗盘 / 抖店';
+    }
+    bindPathSearch();
+    bindEqualHeightRows();
+
+    window.requestAnimationFrame(function () {
+      if (pageKind === 'detail') {
+        window.scrollTo(0, 0);
+        return;
+      }
+      if (savedListScroll && !hash) {
+        window.scrollTo(savedListScroll.x, savedListScroll.y);
+        savedListScroll = null;
+        return;
+      }
+      savedListScroll = null;
+      scrollToCurrentHash();
+    });
+  }
+
   bindLightbox();
-  bindPathSearch();
-  bindEqualHeightRows();
-  window.addEventListener('load', scrollToInitialHash);
+  renderRoute({ rememberScroll: false });
+  window.addEventListener('hashchange', function () { renderRoute({ rememberScroll: true }); });
+  window.addEventListener('load', function () {
+    if (pageKind === 'index') scrollToCurrentHash();
+    scheduleHeightSync();
+  });
 })();

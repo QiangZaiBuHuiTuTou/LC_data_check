@@ -5807,3 +5807,151 @@ a.domain-card:hover {
   min-height: 380px;
   margin: 0;
 }
+
+/* ==========================================================================
+   v2.0 · 多模块目录、跨模块搜索、按实际截图数量排版
+   ========================================================================== */
+
+.directory-controls {
+  display: contents;
+}
+
+.module-domain {
+  min-width: 0;
+}
+
+/* 业务卡片的入口数随可用模块变化，单个入口不占半列。 */
+.biz-jump:only-child {
+  grid-column: 1 / -1;
+}
+
+/* 分类导航：模块标题 + 各自分类，共用旧版宽屏固定栏。 */
+.category-nav-group {
+  min-width: 0;
+  padding-top: 10px;
+  border-top: 1px solid #e9f0fa;
+}
+
+.category-nav-group:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.category-nav-module {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 1px 8px 6px;
+}
+
+.category-nav-module-name {
+  min-width: 0;
+  overflow: hidden;
+  color: #6c82a9;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.5;
+  letter-spacing: .015em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.category-nav-module-count {
+  flex: none;
+  min-width: 21px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  color: #8298bb;
+  background: #edf3fc;
+  font-size: 9.5px;
+  font-weight: 800;
+  line-height: 1.5;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.category-nav-sublist {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.category-nav-sublist li {
+  min-width: 0;
+}
+
+/* 结果里增加板块徽标，仍只显示源表路径原文。 */
+.path-search-result-scope {
+  flex: none;
+  max-width: 86px;
+  margin-top: 1px;
+  padding: 2px 6px;
+  overflow: hidden;
+  border: 1px solid #d9e6fa;
+  border-radius: 7px;
+  color: #5370a7;
+  background: #f4f8ff;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.path-search-result-text {
+  flex: 1 1 auto;
+}
+
+/* 详细路径：双图并排；单图保持与双图单卡等宽并居中；无图不生成空卡。 */
+.evidence-grid.is-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.evidence-grid.is-single .shot-card {
+  justify-self: center;
+  width: calc(50% - 7px);
+  min-width: 320px;
+}
+
+.shot-none-note {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 76px;
+  padding: 18px 20px;
+  border: 1px dashed #cedcf1;
+  border-radius: 14px;
+  color: #778ba9;
+  background: #f8fbff;
+  font-size: 12.5px;
+  font-weight: 650;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.shot-none-note .icon {
+  flex: none;
+  color: #9eb0ca;
+}
+
+@media (max-width: 760px) {
+  .evidence-grid.is-single .shot-card {
+    width: 100%;
+    min-width: 0;
+  }
+}
+
+@media (min-width: 1100px) and (min-height: 640px) {
+  /* 三个模块共 15 个分类时，固定栏在较矮视口中可独立滚动。 */
+  .multi-module-category-nav {
+    max-height: calc(100vh - 270px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+}

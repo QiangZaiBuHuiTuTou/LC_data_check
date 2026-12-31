@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Generate the read-only prototype payload from the real Excel sample.
+"""Build the read-only prototype from all modules under 数据对比展示页面.
 
-This script never writes to the source workbook or order-list workbook.
+The builder only reads source workbooks. It never rewrites a source workbook
+or an order-list workbook. Each module folder must contain one main workbook
+and at least one filled 子表名顺序清单 workbook (three columns: 顺序 / 真实子表名 / 文件子表名).
+
 Outputs:
-  - assets/data.js
-  - assets/screenshots/*
-  - 映射校验/子表名顺序名单_含文件子表名.xlsx
+  - assets/data.js (schemaVersion 2: window.APP_DATA.modules[])
+  - assets/screenshots/* (embedded images used by the three modules)
   - 映射校验/映射校验报告.md
 """
 from __future__ import annotations
@@ -14,90 +16,130 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import shutil
+import warnings
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
 import openpyxl
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
+warnings.filterwarnings("ignore", message="Title is more than 31 characters.*")
+
 OUT_DIR = Path(__file__).resolve().parents[1]
-DEFAULT_SOURCE = OUT_DIR / "源数据" / "抖音罗盘" / "经营"
-
-MAIN_FILE = "抖音电商罗盘-全店成交分析_退款分析_商品卡_商品_直播_达人_短视频-字段清单.xlsx"
-ORDER_FILE = "子表名顺序名单.xlsx"
-FILLED_ORDER_FILE = "子表名顺序名单_含文件子表名.xlsx"
-
-# Header names are resolved from row 1 instead of fixed column numbers. The source
-# workbook gained a new C-column「二级路径」, shifting every field that follows it.
-MAIN_COLUMN_SPECS = {
-    "serial": ("exact", "序号"),
-    "sourcePath": ("exact", "路径"),
-    "secondaryPath": ("exact", "二级路径"),
-    "api": ("exact", "妙搭"),
-    "screenshotA": ("exact", "截图A"),
-    "screenshotB": ("exact", "截图B"),
-    "shopScope": ("exact", "路径涵盖的店铺"),
-    "bbiDimension": ("prefix", "BBI采集维度"),
-    "bbiRollback": ("prefix", "BBI当前回滚周期"),
-    "remark": ("exact", "备注"),
-    "platformDimension": ("prefix", "平台支持的数据维度"),
-    "platformRollback": ("prefix", "平台的数据回滚周期"),
-    "table": ("exact", "新版表名"),
-    "filterShops": ("exact", "筛选店铺"),
-    "viewName": ("exact", "对应视图名"),
-    "fieldCount": ("exact", "字段数"),
-    "problemCount": ("exact", "问题字段数"),
-    # The workbook also has a separate T-column「BBI缺失字段」. Per the
-    # confirmed label-only change, this data field stays on the original
-    # S-column「BBI多余字段」values; only its presentation name is renamed.
-    "extraCount": ("prefix", "BBI多余字段"),
-    "emptyCount": ("prefix", "BBI有该字段但未取值"),
+DEFAULT_SOURCE = OUT_DIR / "源数据" / "数据对比展示页面"
+ORDER_HEADERS = ("顺序", "真实子表名", "文件子表名")
+PLATFORM_PREFIX_TOKENS = {
+    "抖音", "电商罗盘", "抖音电商罗盘", "抖音罗盘", "抖音电商", "抖店",
 }
 
-# The source has exactly one shared effective path. The user explicitly selected
-# Excel row 34 (the product_brand table) as the one record shown for that path.
-# Other records in a shared group, if any appear later, use the first Excel row.
+KNOWN_MODULES = {
+    "strategy": {
+        "id": "strategy",
+        "folderName": "策略",
+        "title": "抖音罗盘·策略",
+        "shortTitle": "策略",
+        "business": "compass",
+        "businessName": "抖音罗盘",
+        "order": 10,
+        "labels": {
+            "platformDimension": "平台采集维度",
+            "platformRollback": "平台当前回滚周期",
+            "platformSource": "来源于罗盘页面",
+            "platformRollbackSource": "罗盘页面字段解释",
+            "tableTitle": "新版表名",
+            "compareSubtitle": "三列对照 BBI 采集维度、平台采集维度与备注，保留源表换行。",
+            "rollbackSubtitle": "数仓侧当前回滚周期与平台当前回滚周期并列展示，不混用口径。",
+        },
+    },
+    "operation": {
+        "id": "operation",
+        "folderName": "经营",
+        "title": "抖音罗盘·经营",
+        "shortTitle": "经营",
+        "business": "compass",
+        "businessName": "抖音罗盘",
+        "order": 20,
+        "labels": {
+            "platformDimension": "平台支持的数据维度",
+            "platformRollback": "平台的数据回滚周期",
+            "platformSource": "来源于罗盘页面",
+            "platformRollbackSource": "罗盘页面字段解释",
+            "tableTitle": "新版表名",
+            "compareSubtitle": "三列对照 BBI 采集维度、平台支持的数据维度与备注，保留源表换行。",
+            "rollbackSubtitle": "数仓侧当前回滚周期与罗盘页面字段解释并列展示，不混用口径。",
+        },
+    },
+    "doudian": {
+        "id": "doudian",
+        "folderName": "抖店",
+        "title": "抖店",
+        "shortTitle": "抖店",
+        "business": "doudian",
+        "businessName": "抖店",
+        "order": 30,
+        "labels": {
+            "platformDimension": "抖店采集维度",
+            "platformRollback": "抖店回滚周期",
+            "platformSource": "来源于抖店页面",
+            "platformRollbackSource": "抖店页面字段解释",
+            "tableTitle": "数仓表名",
+            "compareSubtitle": "三列对照 BBI 采集维度、抖店采集维度与备注，保留源表换行。",
+            "rollbackSubtitle": "数仓侧当前回滚周期与抖店页面字段解释并列展示，不混用口径。",
+        },
+    },
+}
+
+# 经营页沿用已确认的 13 个分类顺序（零条目的分类也保留在数据中，由页面隐藏）。
+OPERATION_CATEGORY_ORDER = (
+    "首页", "交易", "直播", "短视频", "商品卡", "搜索", "达人", "商品",
+    "营销", "体验", "人群", "市场", "数据工厂",
+)
+CATEGORY_MERGES = {"商品列表": "商品"}
+
+# 仅经营模块有已确认的共用路径代表记录。其他模块如有共用路径，默认取首行。
 SHARED_PATH_PRIMARY_TABLE = {
-    "抖音罗盘-经营-数据工厂-自助取数-取数配置-维度选择-商品": "dylp055_dylp_jy_sjgc_zzqs_product_brand",
+    "operation": {
+        "抖音罗盘-经营-数据工厂-自助取数-取数配置-维度选择-商品": "dylp055_dylp_jy_sjgc_zzqs_product_brand",
+    },
 }
 
-# 经营页路径分类只读取路径本身的原始段名，不改写有效路径。
-# 平台前缀有两种历史写法；个别路径在平台前缀后还有通用的「经营」段。
-PLATFORM_PATH_PREFIXES = (
-    ("抖音", "电商罗盘"),
-    ("抖音罗盘",),
-)
-GENERIC_BUSINESS_PATH_PREFIXES = ("经营",)
-PATH_CATEGORY_ORDER = (
-    "首页",
-    "交易",
-    "直播",
-    "短视频",
-    "商品卡",
-    "搜索",
-    "达人",
-    "商品",
-    "营销",
-    "体验",
-    "人群",
-    "市场",
-    "数据工厂",
-)
-PATH_CATEGORY_MERGES = {"商品列表": "商品"}
+CORE_COLUMN_SPECS = {
+    "serial": [("exact", "序号")],
+    "sourcePath": [("exact", "路径")],
+    "secondaryPath": [("exact", "二级路径")],
+    "screenshotA": [("exact", "截图A")],
+    "screenshotB": [("exact", "截图B")],
+    "bbiDimension": [("prefix", "BBI采集维度")],
+    "bbiRollback": [("prefix", "BBI当前回滚周期")],
+    "remark": [("exact", "备注")],
+    "table": [("exact", "新版表名"), ("exact", "数仓表名")],
+}
+OPTIONAL_COLUMN_SPECS = {
+    "api": [("exact", "妙搭")],
+    "viewName": [("exact", "对应视图名")],
+    "shopScope": [("exact", "路径涵盖的店铺")],
+    "filterShops": [("exact", "筛选店铺")],
+    "fieldCount": [("exact", "字段数"), ("exact", "当前字段数")],
+    "problemCount": [("exact", "问题字段数")],
+    "diffCount": [("prefix", "BBI和罗盘取值不一致"), ("prefix", "BBI和抖店取值不一致")],
+    "extraCount": [("prefix", "BBI多余字段")],
+    "missingCount": [("prefix", "BBI缺失字段")],
+    "emptyCount": [("prefix", "BBI有该字段但未取值")],
+}
 
 
 def raw_text(value) -> str:
-    """Convert a cell value to display text without changing its content."""
+    """Convert a cell value to display text without trimming or altering its content."""
     if value is None:
         return ""
     if isinstance(value, bool):
         return "TRUE" if value else "FALSE"
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
-    if isinstance(value, (datetime,)):
+    if isinstance(value, datetime):
         return value.isoformat(sep=" ")
     return str(value).replace("\r\n", "\n").replace("\r", "\n")
 
@@ -110,21 +152,7 @@ def is_blank(value) -> bool:
     return value is None or (isinstance(value, str) and value.strip() == "")
 
 
-def path_category(path: str) -> str:
-    """Return the display category after platform/generic prefixes and approved merge."""
-    segments = [part.strip() for part in path.split("-")]
-    for prefix in PLATFORM_PATH_PREFIXES:
-        if tuple(segments[: len(prefix)]) == prefix:
-            segments = segments[len(prefix) :]
-            break
-    if segments and segments[0] in GENERIC_BUSINESS_PATH_PREFIXES:
-        segments = segments[1:2]
-    category = segments[0] if segments and segments[0] else "未分类"
-    return PATH_CATEGORY_MERGES.get(category, category)
-
-
 def looks_like_path_text(value: str) -> bool:
-    """Conservative evidence check for an unlabeled path column."""
     return len(value) >= 4 and value.count("-") >= 2 and value.startswith(("抖音", "直播"))
 
 
@@ -136,9 +164,13 @@ def as_number(value):
             return value
         return int(value)
     text = str(value).strip()
-    if text.isdigit():
+    if re.fullmatch(r"-?\d+", text):
         return int(text)
-    return None
+    try:
+        parsed = float(text)
+    except ValueError:
+        return None
+    return int(parsed) if parsed.is_integer() else parsed
 
 
 def merged_range_for(ws, row: int, col: int) -> str:
@@ -149,35 +181,28 @@ def merged_range_for(ws, row: int, col: int) -> str:
 
 
 def extract_sheet(ws) -> tuple[list[str], list[list[str]], dict]:
-    """Return headers, rows, and stats for a subtable.
+    """Snapshot a subtable without inventing columns or rows.
 
     Keep every column between the first and last non-empty cell (including
     header-only empty columns), and every row up to the last non-empty row.
-    Pure formatting padding at the right/bottom is not content.
     """
     all_rows = list(ws.iter_rows(values_only=True))
     if not all_rows:
         return [], [], {"rawRows": 0, "rawCols": 0, "keptRows": 0, "keptCols": 0}
-
     right = 0
     for row in all_rows:
         for idx, value in enumerate(row, 1):
             if not is_blank(value):
-                if idx > right:
-                    right = idx
+                right = max(right, idx)
     if right == 0:
         return [], [], {"rawRows": 0, "rawCols": 0, "keptRows": 0, "keptCols": 0}
-
     last = 0
     for r_idx in range(len(all_rows), 0, -1):
-        if any(not is_blank(v) for v in all_rows[r_idx - 1][:right]):
+        if any(not is_blank(value) for value in all_rows[r_idx - 1][:right]):
             last = r_idx
             break
-
-    headers = [raw_text(v) for v in all_rows[0][:right]]
-    rows = []
-    for r_idx in range(1, last):
-        rows.append([raw_text(v) for v in all_rows[r_idx][:right]])
+    headers = [raw_text(value) for value in all_rows[0][:right]]
+    rows = [[raw_text(value) for value in all_rows[r_idx][:right]] for r_idx in range(1, last)]
     return headers, rows, {
         "rawRows": ws.max_row,
         "rawCols": ws.max_column,
@@ -186,169 +211,159 @@ def extract_sheet(ws) -> tuple[list[str], list[list[str]], dict]:
     }
 
 
-def load_order_list(order_path: Path) -> list[dict]:
-    wb = openpyxl.load_workbook(order_path, data_only=False)
-    ws = wb.worksheets[0]
-    items = []
-    for rix in range(2, ws.max_row + 1):
-        num = ws.cell(rix, 1).value
-        canonical = text_value(ws.cell(rix, 2).value)
-        if not canonical:
+def inspect_order_book(path: Path) -> dict | None:
+    """Return an order-list candidate, or None when the workbook is not an order list."""
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    try:
+        ws = wb.worksheets[0]
+        first = next(ws.iter_rows(min_row=1, max_row=1, values_only=True), ())
+        if tuple(text_value(value) for value in first[:3]) != ORDER_HEADERS:
+            return None
+        items = []
+        for row_number, values in enumerate(ws.iter_rows(min_row=2, values_only=True), 2):
+            if not values:
+                continue
+            order_raw = values[0] if len(values) > 0 else None
+            canonical = text_value(values[1]) if len(values) > 1 else ""
+            filled = text_value(values[2]) if len(values) > 2 else ""
+            if not canonical:
+                continue
+            if isinstance(order_raw, bool):
+                order = None
+            else:
+                try:
+                    order = int(order_raw)
+                except (TypeError, ValueError):
+                    order = None
+            items.append({"sheetRow": row_number, "order": order, "canonical": canonical, "filled": filled})
+        return {"path": path, "items": items}
+    finally:
+        wb.close()
+
+
+def discover_sources(source_root: Path) -> list[dict]:
+    """Discover modules by their containing folders, independent of spreadsheet names."""
+    if not source_root.exists():
+        raise FileNotFoundError(f"未找到源目录: {source_root}")
+    by_folder: dict[Path, list[Path]] = {}
+    for path in sorted(source_root.rglob("*.xlsx")):
+        if path.name.startswith("~$"):
             continue
-        items.append({"order": int(num), "canonical": canonical})
-    return items
+        by_folder.setdefault(path.parent, []).append(path)
 
-
-def resolve_main_columns(ws) -> tuple[dict[str, int], dict[int, str], dict]:
-    """Resolve main-sheet fields from row-1 headers, never from fixed indexes.
-
-    The refreshed source has values in column C but a blank C1 header. If the
-   「二级路径」label is absent, accept exactly one blank-headed column between
-   「路径」and「妙搭」only when every non-empty value there is path-like. If the
-    label is present, the normal exact-header path is used.
-    """
-    headers = {
-        col: raw_text(ws.cell(1, col).value).strip()
-        for col in range(1, ws.max_column + 1)
-    }
-    columns = {}
-    secondary_resolution: dict = {}
-    for field, (mode, label) in MAIN_COLUMN_SPECS.items():
-        if mode == "exact":
-            matches = [col for col, text in headers.items() if text == label]
+    modules = []
+    for folder, files in sorted(by_folder.items(), key=lambda item: item[0].as_posix()):
+        main_candidates = []
+        order_candidates = []
+        for path in files:
+            candidate = inspect_order_book(path)
+            if candidate is not None:
+                order_candidates.append(candidate)
+            else:
+                wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+                try:
+                    sheet_names = list(wb.sheetnames)
+                    count = len(sheet_names)
+                finally:
+                    wb.close()
+                if count > 1:
+                    main_candidates.append((path, count))
+        if not main_candidates:
+            continue
+        if len(main_candidates) > 1:
+            max_count = max(count for _, count in main_candidates)
+            top = [path for path, count in main_candidates if count == max_count]
+            if len(top) != 1:
+                raise ValueError(f"目录 {folder} 中存在多个主工作簿，无法唯一识别：{[p.name for p in top]}")
+            main_path = top[0]
         else:
-            matches = [col for col, text in headers.items() if text.startswith(label)]
-        if field == "secondaryPath" and len(matches) == 0:
-            source_col = columns["sourcePath"]
-            api_matches = [col for col, text in headers.items() if text == "妙搭"]
-            if len(api_matches) != 1 or api_matches[0] <= source_col:
-                raise ValueError(
-                    "主表缺少「二级路径」表头，且无法在「路径」与「妙搭」之间定位候选列。"
-                )
-            candidates = []
-            for col in range(source_col + 1, api_matches[0]):
-                if headers.get(col, ""):
-                    continue
-                values = [
-                    text_value(ws.cell(rix, col).value)
-                    for rix in range(2, ws.max_row + 1)
-                ]
-                nonblank = [value for value in values if value]
-                if nonblank and all(looks_like_path_text(value) for value in nonblank):
-                    candidates.append(col)
-            if len(candidates) != 1:
-                raise ValueError(
-                    "主表缺少「二级路径」表头，且「路径」与「妙搭」之间没有唯一的无表头路径列；"
-                    f"候选列：{[get_column_letter(c) for c in candidates]}"
-                )
-            col = candidates[0]
-            columns[field] = col
-            nonblank_count = sum(
-                1 for rix in range(2, ws.max_row + 1) if text_value(ws.cell(rix, col).value)
+            main_path = main_candidates[0][0]
+        folder_name = folder.name
+        known_id = next((key for key, cfg in KNOWN_MODULES.items() if cfg["folderName"] == folder_name), None)
+        if known_id:
+            cfg = KNOWN_MODULES[known_id]
+        else:
+            relative = folder.relative_to(source_root).as_posix()
+            digest = hashlib.sha1(relative.encode("utf-8")).hexdigest()[:8]
+            title_business = next(
+                (name for name in ("抖音罗盘", "抖店", "千川") if name in folder.parts),
+                folder.parent.name if folder.parent != source_root else "其他",
             )
-            secondary_resolution = {
-                "mode": "inferred",
-                "header": headers.get(col, ""),
-                "column": get_column_letter(col),
-                "nonBlankValues": nonblank_count,
-                "reason": "源表该列表头为空；位于「路径」与「妙搭」之间，且全部非空值均为路径文本。",
+            cfg = {
+                "id": "module-" + digest,
+                "folderName": folder_name,
+                "title": f"{title_business}·{folder_name}" if title_business != folder_name else folder_name,
+                "shortTitle": folder_name,
+                "business": "compass" if "罗盘" in title_business else ("doudian" if "抖店" in title_business else "other"),
+                "businessName": title_business,
+                "order": 100,
+                "labels": {
+                    "platformDimension": f"{folder_name}采集维度",
+                    "platformRollback": f"{folder_name}回滚周期",
+                    "platformSource": f"来源于{folder_name}页面",
+                    "platformRollbackSource": f"{folder_name}页面字段解释",
+                    "tableTitle": "新版表名",
+                    "compareSubtitle": f"三列对照 BBI 采集维度、{folder_name}采集维度与备注，保留源表换行。",
+                    "rollbackSubtitle": f"数仓侧当前回滚周期与{folder_name}页面字段解释并列展示，不混用口径。",
+                },
             }
+        modules.append({
+            "config": cfg,
+            "folder": folder,
+            "mainPath": main_path,
+            "orderCandidates": order_candidates,
+            "relativeFolder": folder.relative_to(source_root).as_posix(),
+        })
+    if not modules:
+        raise FileNotFoundError(f"在 {source_root} 下未找到任何可构建的模块工作簿。")
+    modules.sort(key=lambda item: (item["config"]["order"], item["relativeFolder"]))
+    return modules
+
+
+def select_order_and_mapping(module: dict) -> tuple[dict, list[dict], list[str]]:
+    """Validate filled lists against actual subtable names; return order + mapping + extras."""
+    main_path = module["mainPath"]
+    wb = openpyxl.load_workbook(main_path, read_only=True, data_only=True)
+    try:
+        all_sheets = list(wb.sheetnames)
+    finally:
+        wb.close()
+    main_sheet = all_sheets[0]
+    actual_sheets = all_sheets[1:]
+    failures = []
+    valid = []
+    for candidate in module["orderCandidates"]:
+        items = candidate["items"]
+        canonicals = [item["canonical"] for item in items]
+        if len(canonicals) != len(set(canonicals)):
+            failures.append((candidate["path"].name, "名单存在重复的真实子表名"))
             continue
-        if len(matches) != 1:
-            raise ValueError(
-                f"主表表头「{label}」应唯一匹配一列，实际匹配 {len(matches)} 列；"
-                f"请核对源表是否改名、增列或合并同名列。匹配列：{[get_column_letter(c) for c in matches]}"
-            )
-        columns[field] = matches[0]
-        if field == "secondaryPath":
-            secondary_resolution = {
-                "mode": "header",
-                "header": headers[matches[0]],
-                "column": get_column_letter(matches[0]),
-                "nonBlankValues": None,
-                "reason": "按第一行「二级路径」表头精确定位。",
-            }
-    return columns, headers, secondary_resolution
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--source", type=Path, default=DEFAULT_SOURCE)
-    args = parser.parse_args()
-    source = args.source.resolve()
-    main_path = source / MAIN_FILE
-    order_path = next(
-        (candidate for candidate in (source / ORDER_FILE, source / FILLED_ORDER_FILE) if candidate.exists()),
-        source / ORDER_FILE,
-    )
-    if not main_path.exists() or not order_path.exists():
-        raise FileNotFoundError(f"未找到源工作簿: {source}")
-
-    assets = OUT_DIR / "assets"
-    screenshot_dir = assets / "screenshots"
-    mapping_dir = OUT_DIR / "映射校验"
-    assets.mkdir(parents=True, exist_ok=True)
-    mapping_dir.mkdir(parents=True, exist_ok=True)
-    screenshot_dir.mkdir(parents=True, exist_ok=True)
-
-    order_items = load_order_list(order_path)
-    wb = openpyxl.load_workbook(main_path, data_only=False, read_only=False)
-    if "主表" not in wb.sheetnames:
-        raise ValueError("主工作簿缺少「主表」")
-    ws = wb["主表"]
-    main_columns, main_headers, secondary_resolution = resolve_main_columns(ws)
-    screenshot_columns = {
-        main_columns["screenshotA"]: "A",
-        main_columns["screenshotB"]: "B",
-    }
-    actual_sheets = wb.sheetnames[1:]
-
-    canonical_names = [item["canonical"] for item in order_items]
-    if len(canonical_names) != len(set(canonical_names)):
-        raise ValueError("顺序名单中出现重复的规范子表名，请先核对源文件。")
-    canonical_set = set(canonical_names)
-    extra_found = [name for name in actual_sheets if name not in canonical_set]
-    mapped_sheets = [name for name in actual_sheets if name in canonical_set]
-    if len(mapped_sheets) != len(order_items):
-        raise ValueError(f"可映射子表数 {len(mapped_sheets)} 与顺序名单 {len(order_items)} 不一致")
-
-    # ---------- screenshots (embedded drawing objects, not cell text) ----------
-    source_images = list(ws._images)
-    if not source_images:
-        raise RuntimeError(
-            "未从主表读到嵌入图片。请使用带 Pillow 的随包 Python 运行构建，"
-            "并确认源工作簿仍包含图片对象；本次未改动已有截图目录。"
-        )
-    for old in screenshot_dir.glob("shot-*.*"):
-        old.unlink()
-    placements = []
-    row_images: dict[int, dict[str, str]] = {}
-    for idx, image in enumerate(source_images, 1):
-        anchor = getattr(image, "anchor", None)
-        if anchor is None or not hasattr(anchor, "_from"):
+        canonical_set = set(canonicals)
+        ordered_actual = [name for name in actual_sheets if name in canonical_set]
+        if ordered_actual != canonicals:
+            failures.append((candidate["path"].name, "名单顺序与工作簿实际子表顺序不一致"))
             continue
-        row = anchor._from.row + 1
-        col = anchor._from.col + 1
-        slot = screenshot_columns.get(col)
-        if slot is None:
+        if any(not item["order"] for item in items) or [item["order"] for item in items] != list(range(1, len(items) + 1)):
+            failures.append((candidate["path"].name, "顺序列不是从 1 开始的连续序号"))
             continue
-        data = image._data()
-        ext = str(image.format or "png").lower()
-        if ext == "jpeg":
-            ext = "jpg"
-        digest = hashlib.sha1(data).hexdigest()
-        filename = f"shot-{digest[:16]}.{ext}"
-        target = screenshot_dir / filename
-        if not target.exists():
-            target.write_bytes(data)
-        row_images.setdefault(row, {})[slot] = f"assets/screenshots/{filename}"
-        placements.append({"index": idx, "row": row, "col": col, "slot": slot, "file": filename})
-
-    # ---------- mapping: fixed order + five extra sheets excluded ----------
+        if any(not item["filled"] for item in items):
+            failures.append((candidate["path"].name, "文件子表名列仍为空"))
+            continue
+        if [item["filled"] for item in items] != ordered_actual:
+            failures.append((candidate["path"].name, "文件子表名与工作簿实际标签不一致"))
+            continue
+        valid.append(candidate)
+    if not valid:
+        detail = "；".join(f"{name}: {reason}" for name, reason in failures) or "目录内没有顺序名单"
+        raise ValueError(f"模块 {module['config']['title']} 没有已填好且可核验的顺序名单（{detail}）")
+    # 若同时存在已填写版与空名单，只会留下已填写的候选。
+    valid.sort(key=lambda c: ("含文件子表名" not in c["path"].name, c["path"].name))
+    chosen = valid[0]
+    canonical_set = {item["canonical"] for item in chosen["items"]}
     mappings = []
-    for idx, item in enumerate(order_items):
+    for item in chosen["items"]:
         canonical = item["canonical"]
-        actual = mapped_sheets[idx]
+        actual = item["filled"]
         if actual == canonical:
             kind = "exact"
         elif actual.startswith("Recovered_Sheet"):
@@ -356,429 +371,545 @@ def main() -> None:
         elif canonical.startswith(actual):
             kind = "prefix"
         else:
-            kind = "order_only"
-        mappings.append(
-            {
-                "order": item["order"],
-                "canonical": canonical,
-                "actual": actual,
-                "actualPosition": actual_sheets.index(actual) + 1,
-                "kind": kind,
-            }
-        )
-    if any(m["kind"] == "order_only" for m in mappings):
-        raise ValueError("存在既非精确名、亦非前缀/恢复名的映射，请人工复核。")
-
-    # ---------- main table rows and validation ----------
-    rows = []
-    errors = []
-    for rix in range(2, ws.max_row + 1):
-        raw = {name: ws.cell(rix, col).value for name, col in main_columns.items()}
-        if all(is_blank(v) for v in raw.values()):
-            continue
-        source_path = text_value(raw["sourcePath"])
-        secondary_path = text_value(raw["secondaryPath"])
-        path = secondary_path or source_path
-        path_source = "二级路径" if secondary_path else ("路径" if source_path else "")
-        table = text_value(raw["table"])
-        missing = []
-        if not path:
-            missing.append("有效路径")
-        if not table:
-            missing.append("新版表名")
-
-        merged = []
-        missing_columns = []
-        if not path:
-            missing_columns.extend(
-                [
-                    ("有效路径", main_columns["sourcePath"]),
-                    ("有效路径", main_columns["secondaryPath"]),
-                ]
-            )
-        if not table:
-            missing_columns.append(("新版表名", main_columns["table"]))
-        for field, col in missing_columns:
-            cell_addr = f"{get_column_letter(col)}{rix}"
-            merged_range = merged_range_for(ws, rix, col)
-            if merged_range:
-                # Anchor cell is the top-left of the merged range.
-                anchor = ""
-                for m in ws.merged_cells.ranges:
-                    if str(m) == merged_range:
-                        anchor = f"{get_column_letter(m.min_col)}{m.min_row}"
-                        break
-                merged.append({"field": field, "cell": cell_addr, "range": merged_range, "anchor": anchor})
-
-        row = {
-            "row": rix,
-            "serial": text_value(raw["serial"]) or None,
-            "path": path,
-            "sourcePath": source_path,
-            "secondaryPath": secondary_path,
-            "pathSource": path_source,
-            "pathCategory": path_category(path),
-            "table": table,
-            "api": text_value(raw["api"]),
-            "shopScope": text_value(raw["shopScope"]),
-            "viewName": text_value(raw["viewName"]),
-            "screenshots": {
-                "A": row_images.get(rix, {}).get("A"),
-                "B": row_images.get(rix, {}).get("B"),
-            },
-            "evidence": {
-                "bbiDimension": raw_text(raw["bbiDimension"]),
-                "platformDimension": raw_text(raw["platformDimension"]),
-                "remark": raw_text(raw["remark"]),
-            },
-            "rollback": {
-                "bbi": raw_text(raw["bbiRollback"]),
-                "platform": raw_text(raw["platformRollback"]),
-            },
-            "stats": {
-                "fieldCount": as_number(raw["fieldCount"]),
-                "problemCount": as_number(raw["problemCount"]),
-                "extraCount": as_number(raw["extraCount"]),
-                "emptyCount": as_number(raw["emptyCount"]),
-            },
-            "missing": missing,
-            "valid": len(missing) == 0,
-            "merged": merged,
-            "primary": False,
-            "duplicateGroupSize": 0,
-            "suppressedReason": None,
-        }
-        rows.append(row)
-        if missing:
-            label = "、".join(f"「{field}」" for field in missing)
-            errors.append(
-                {
-                    "row": rix,
-                    "missing": missing,
-                    "message": f"{label}为空",
-                    "path": path,
-                    "sourcePath": source_path,
-                    "secondaryPath": secondary_path,
-                    "table": table,
-                    "merged": merged,
-                }
-            )
-
-    valid_rows = [r for r in rows if r["valid"]]
-    if len(rows) != 45:
-        raise ValueError(f"主表有效记录数异常：{len(rows)}（预期 45）")
-
-    # One effective path may cover multiple underlying subtables. Only one
-    # representative record exposes a path detail and its table; all other
-    # records stay in the payload and mapping validation without an entry.
-    groups: dict[str, list[dict]] = {}
-    for row in valid_rows:
-        groups.setdefault(row["path"], []).append(row)
-    duplicate_groups = []
-    for path, group in groups.items():
-        preferred_table = SHARED_PATH_PRIMARY_TABLE.get(path)
-        primary = next((row for row in group if row["table"] == preferred_table), group[0])
-        for row in group:
-            row["primary"] = row is primary
-            row["duplicateGroupSize"] = len(group)
-            if not row["primary"]:
-                row["suppressedReason"] = "same_effective_path"
-        if len(group) > 1:
-            duplicate_groups.append(
-                {
-                    "path": path,
-                    "primaryRow": primary["row"],
-                    "primaryTable": primary["table"],
-                    "retainedRows": [
-                        {"row": row["row"], "table": row["table"]}
-                        for row in group
-                        if row is not primary
-                    ],
-                }
-            )
-    display_rows = [row for row in rows if row["valid"] and row["primary"]]
-    if len(display_rows) != len(groups):
-        raise ValueError("有效路径去重后，路径详情记录数与有效路径数不一致。")
-    path_group_counts: dict[str, int] = {name: 0 for name in PATH_CATEGORY_ORDER}
-    for row in display_rows:
-        category = row["pathCategory"]
-        if category not in path_group_counts:
-            raise ValueError(f"出现未约定的路径分类：{category}")
-        path_group_counts[category] = path_group_counts.get(category, 0) + 1
-    path_groups = [{"name": name, "count": count} for name, count in path_group_counts.items()]
-    if sum(group["count"] for group in path_groups) != len(display_rows):
-        raise ValueError("路径分组计数与有效路径数不一致。")
-    path_group_count = sum(1 for group in path_groups if group["count"] > 0)
-
-    # ---------- canonical table content (one canonical key per row) ----------
-    main_canonical = {r["table"] for r in rows}
-    order_canonical = {item["canonical"] for item in order_items}
-    if main_canonical != order_canonical or len(main_canonical) != len(order_items):
-        raise ValueError("主表「新版表名」与顺序名单不一致，请先核对映射。")
-
-    rows_by_table = {r["table"]: r for r in rows}
-    tables = {}
-    for mapping in mappings:
-        canonical = mapping["canonical"]
-        actual = mapping["actual"]
-        sheet = wb[actual]
-        headers, data_rows, dims = extract_sheet(sheet)
-        main_row = rows_by_table[canonical]
-        tables[canonical] = {
+            raise ValueError(f"顺序名单映射异常：{canonical} -> {actual}")
+        mappings.append({
+            "order": item["order"],
             "canonical": canonical,
             "actual": actual,
-            "actualPosition": mapping["actualPosition"],
-            "order": mapping["order"],
-            "headers": headers,
-            "rows": data_rows,
-            "columnCount": len(headers),
-            "rowCount": len(data_rows),
-            "originRow": main_row["row"] if main_row["valid"] and main_row["primary"] else None,
-            "displayed": bool(main_row["valid"] and main_row["primary"]),
-            "path": main_row["path"],
-            "viewName": main_row["viewName"],
-            "dimensions": dims,
+            "actualPosition": actual_sheets.index(actual) + 1,
+            "workbookPosition": all_sheets.index(actual) + 1,
+            "kind": kind,
+        })
+    extras = [name for name in actual_sheets if name not in canonical_set]
+    module["mainSheet"] = main_sheet
+    module["actualSheets"] = actual_sheets
+    return chosen, mappings, extras
+
+
+def find_matches(headers: dict[int, str], specs: list[tuple[str, str]]) -> list[int]:
+    for mode, label in specs:
+        if mode == "exact":
+            matches = [col for col, text in headers.items() if text == label]
+        else:
+            matches = [col for col, text in headers.items() if text.startswith(label)]
+        if matches:
+            return matches
+    return []
+
+
+def resolve_columns(ws, cfg: dict) -> tuple[dict[str, int | None], dict[int, str], dict]:
+    """Resolve all known fields from row-1 headers and value-independent positional fallbacks."""
+    headers = {col: raw_text(ws.cell(1, col).value).strip() for col in range(1, ws.max_column + 1)}
+    columns: dict[str, int | None] = {}
+    resolution: dict = {"secondaryPath": None}
+
+    for field, specs in CORE_COLUMN_SPECS.items():
+        if field in ("secondaryPath", "screenshotB"):
+            continue
+        matches = find_matches(headers, specs)
+        if len(matches) == 0 and field == "table":
+            # Future modules may name their canonical table column simply 表名.
+            matches = [col for col, text in headers.items() if text in ("表名", "目标表名", "落库表名")]
+        if len(matches) != 1:
+            raise ValueError(
+                f"{cfg['title']} 主表表头「{specs[0][1]}」应唯一匹配一列，实际匹配 {len(matches)} 列："
+                f"{[get_column_letter(c) for c in matches]}"
+            )
+        columns[field] = matches[0]
+
+    # platformDimension / platformRollback: use configured labels, then generic platform wording.
+    module_short = cfg["shortTitle"]
+    platform_specs = [
+        ("prefix", cfg["labels"]["platformDimension"]),
+        ("prefix", "平台支持的数据维度"),
+        ("prefix", "平台采集维度"),
+        ("prefix", f"{module_short}采集维度"),
+        ("prefix", "平台的数据维度"),
+        ("prefix", "数据平台采集维度"),
+    ]
+    rollback_specs = [
+        ("prefix", cfg["labels"]["platformRollback"]),
+        ("prefix", "平台的数据回滚周期"),
+        ("prefix", "平台当前回滚周期"),
+        ("prefix", f"{module_short}回滚周期"),
+        ("prefix", "平台数据回滚周期"),
+    ]
+    for field, specs in (("platformDimension", platform_specs), ("platformRollback", rollback_specs)):
+        matches = find_matches(headers, specs)
+        if len(matches) != 1:
+            raise ValueError(
+                f"{cfg['title']} 主表找不到唯一的 {field} 列（尝试标签：{[label for _, label in specs]}）；"
+                f"实际第一行表头：{[f'{get_column_letter(c)}={v}' for c, v in headers.items() if v]}"
+            )
+        columns[field] = matches[0]
+
+    # Secondary path: explicit header first, otherwise exactly one blank-headed column
+    # between 路径 and the next recognised column (妙搭 / 截图A / 截图B in current files).
+    secondary_matches = find_matches(headers, [("exact", "二级路径")])
+    if len(secondary_matches) == 1:
+        columns["secondaryPath"] = secondary_matches[0]
+        resolution["secondaryPath"] = {
+            "mode": "header", "header": headers[secondary_matches[0]],
+            "column": get_column_letter(secondary_matches[0]), "nonBlankValues": None,
+            "reason": "按第一行「二级路径」表头精确定位。",
+        }
+    elif len(secondary_matches) > 1:
+        raise ValueError(f"{cfg['title']} 主表出现多个「二级路径」表头")
+    else:
+        source_col = columns["sourcePath"]
+        later = [columns.get(key) for key in ("api", "screenshotA", "screenshotB")]
+        later = [col for col in later if col and col > source_col]
+        end_col = min(later) if later else ws.max_column + 1
+        candidates = [col for col in range(source_col + 1, end_col) if not headers.get(col, "")]
+        if len(candidates) != 1:
+            raise ValueError(
+                f"{cfg['title']} 主表缺少「二级路径」表头，且「路径」后的空白表头候选不唯一："
+                f"{[get_column_letter(c) for c in candidates]}"
+            )
+        col = candidates[0]
+        columns["secondaryPath"] = col
+        nonblank_count = sum(1 for rix in range(2, ws.max_row + 1) if text_value(ws.cell(rix, col).value))
+        resolution["secondaryPath"] = {
+            "mode": "position_blank", "header": "",
+            "column": get_column_letter(col), "nonBlankValues": nonblank_count,
+            "reason": "源表该列表头为空；位于「路径」之后、下一有表头字段之前，按实际表头空白列唯一识别。",
         }
 
-    # Header-shape audit for the report. Do not hardcode counts that can drift
-    # when a source sheet changes.
-    extra_shapes = [tuple(extract_sheet(wb[name])[0]) for name in extra_found]
-    all_shape_counts = Counter([tuple(table["headers"]) for table in tables.values()] + extra_shapes)
-    all_width_counts = Counter(
-        [table["columnCount"] for table in tables.values()]
-        + [len(headers) for headers in extra_shapes]
-    )
-    mapped_shape_counts = Counter(tuple(table["headers"]) for table in tables.values())
-    mapped_width_counts = Counter(table["columnCount"] for table in tables.values())
-    displayed_tables = [table for table in tables.values() if table["displayed"]]
-    displayed_shape_counts = Counter(tuple(table["headers"]) for table in displayed_tables)
-    displayed_width_counts = Counter(table["columnCount"] for table in displayed_tables)
-
-    # ---------- cross-check confidence evidence ----------
-    mapping_by_canonical = {item["canonical"]: item for item in mappings}
-    field_checks = []
-    for row in rows[:30]:
-        if row["stats"]["fieldCount"] is None:
-            continue
-        actual = mapping_by_canonical[row["table"]]["actual"]
-        _, data_rows, _ = extract_sheet(wb[actual])
-        # Count non-empty rows among the first four semantic columns.
-        count = sum(1 for values in data_rows if any(v.strip() for v in values[: min(4, len(values))]))
-        field_checks.append(
-            {
-                "row": row["row"],
-                "actual": actual,
-                "mainFieldCount": row["stats"]["fieldCount"],
-                "subtableDataRows": count,
-                "match": count == row["stats"]["fieldCount"],
+    # Screenshot B: explicit header, or a blank header immediately after screenshot A
+    # (the refreshed 抖店 main sheet has its B-column header blank).
+    screenshot_b_matches = find_matches(headers, [("exact", "截图B")])
+    if len(screenshot_b_matches) == 1:
+        columns["screenshotB"] = screenshot_b_matches[0]
+    elif len(screenshot_b_matches) > 1:
+        raise ValueError(f"{cfg['title']} 主表出现多个「截图B」表头")
+    else:
+        candidate = columns["screenshotA"] + 1
+        if candidate <= ws.max_column and not headers.get(candidate, ""):
+            columns["screenshotB"] = candidate
+            resolution["screenshotB"] = {
+                "mode": "position_blank", "column": get_column_letter(candidate),
+                "reason": "源表截图B列表头为空；紧邻截图A列之后，按位置识别。",
             }
-        )
-    field_match = sum(1 for item in field_checks if item["match"])
-    kind_counts = dict(Counter(m["kind"] for m in mappings))
+        else:
+            columns["screenshotB"] = None
+            resolution["screenshotB"] = {
+                "mode": "absent", "column": None,
+                "reason": "源表没有截图B列，按无截图B字段处理。",
+            }
 
-    # ---------- filled copy of the order-list workbook ----------
-    copy_wb = openpyxl.load_workbook(order_path, data_only=False)
-    copy_ws = copy_wb.worksheets[0]
-    # Header already exists in the source workbook as C1「文件子表名」.
-    copy_ws["C1"] = "文件子表名"
-    for idx, mapping in enumerate(mappings, 2):
-        copy_ws.cell(idx, 3).value = mapping["actual"]
-    # Light, non-destructive presentation polish for the delivery copy.
-    header_fill = PatternFill("solid", fgColor="EAF0FF")
-    thin = Side(style="thin", color="D6E0F0")
-    for cell in copy_ws[1]:
-        cell.font = Font(bold=True, color="1B2B50")
-        cell.fill = header_fill
-        cell.alignment = Alignment(vertical="center")
-    for row in copy_ws.iter_rows(min_row=1, max_row=1 + len(mappings), min_col=1, max_col=3):
-        for cell in row:
-            cell.border = Border(bottom=thin)
-    copy_ws.column_dimensions["A"].width = 8
-    copy_ws.column_dimensions["B"].width = 60
-    copy_ws.column_dimensions["C"].width = 64
-    copy_ws.freeze_panes = "A2"
-    copy_ws.auto_filter.ref = f"A1:C{1 + len(mappings)}"
-    copy_wb.save(mapping_dir / "子表名顺序名单_含文件子表名.xlsx")
+    for field, specs in OPTIONAL_COLUMN_SPECS.items():
+        matches = find_matches(headers, specs)
+        if field == "diffCount" and not matches:
+            matches = [col for col, text in headers.items() if "取值不一致" in text]
+        columns[field] = matches[0] if len(matches) == 1 else None
 
-    # ---------- payload ----------
-    meta = {
-        "generatedAt": datetime.now().astimezone().isoformat(timespec="seconds"),
-        "sourceFileName": MAIN_FILE,
-        "orderFileName": order_path.name,
+    # Labels are the UI-facing names; keep actual source header in resolution metadata.
+    resolution["headers"] = {field: headers.get(col, "") if col else "" for field, col in columns.items() if col}
+    return columns, headers, resolution
+
+
+def classify_path(path: str, cfg: dict) -> str:
+    parts = [part.strip() for part in path.split("-")]
+    tokens = set(PLATFORM_PREFIX_TOKENS)
+    tokens.update({cfg["folderName"], cfg["shortTitle"], cfg["businessName"]})
+    # 抖音-电商罗盘-经营-... / 抖音罗盘-策略-... / 抖音-抖店-... / 抖音罗盘-精选联盟-...
+    while parts and parts[0] in tokens:
+        parts.pop(0)
+    category = parts[0] if parts and parts[0] else "未分类"
+    return CATEGORY_MERGES.get(category, category)
+
+
+def make_module_meta(module: dict, rows: list[dict], errors: list[dict], groups: dict,
+                     display_rows: list[dict], path_groups: list[dict], mappings: list[dict],
+                     extras: list[str], source_images_count: int, placements: list[dict],
+                     images_used: list[dict]) -> dict:
+    actual_sheets = module["actualSheets"]
+    screenshot_used = sum(1 for row in rows if row["screenshots"].get("A") or row["screenshots"].get("B"))
+    screenshots_slots = {
+        "A": sum(1 for row in rows if row["screenshots"].get("A")),
+        "B": sum(1 for row in rows if row["screenshots"].get("B")),
+    }
+    return {
+        "sourceFileName": module["mainPath"].name,
+        "sourceRelativePath": module["relativeFolder"] + "/" + module["mainPath"].name,
+        "orderFileName": module["orderPath"].name,
+        "mainSheet": module["mainSheet"],
         "mainRecords": len(rows),
-        "validRecords": len(valid_rows),
+        "validRecords": sum(1 for row in rows if row["valid"]),
         "validPathRows": len(display_rows),
         "effectivePaths": len(groups),
         "displayedPathRows": len(display_rows),
-        "suppressedDuplicateRows": len(valid_rows) - len(display_rows),
-        "duplicatePathGroups": len(duplicate_groups),
+        "suppressedDuplicateRows": sum(1 for row in rows if row["valid"]) - len(display_rows),
+        "duplicatePathGroups": sum(1 for group in groups.values() if len(group) > 1),
         "errorRows": len(errors),
         "pathSourceCounts": {
             "secondaryPath": sum(1 for row in rows if row["pathSource"] == "二级路径"),
             "fallbackPath": sum(1 for row in rows if row["pathSource"] == "路径"),
         },
-        "mainColumns": {
-            field: get_column_letter(col) for field, col in main_columns.items()
-        },
-        "secondaryPathColumnResolution": secondary_resolution,
         "pathGroupCount": len(path_groups),
-        "nonEmptyPathGroupCount": path_group_count,
-        "pathCategoryOrder": list(PATH_CATEGORY_ORDER),
-        "headerShapes": {
-            "all50": len(all_shape_counts),
-            "mapped45": len(mapped_shape_counts),
-            "displayed44": len(displayed_shape_counts),
-        },
-        "columnCounts": {
-            "all50": sorted(all_width_counts),
-            "mapped45": sorted(mapped_width_counts),
-            "displayed44": sorted(displayed_width_counts),
-        },
-        "mainScreenshotPlacements": len(placements),
-        "mainUniqueScreenshots": len(set(p["file"] for p in placements)),
+        "nonEmptyPathGroupCount": sum(1 for group in path_groups if group["count"] > 0),
         "mappedTables": len(mappings),
         "totalSubtables": len(actual_sheets),
-        "extraSubtables": len(extra_found),
-        "mappingKinds": kind_counts,
-        "fieldCountChecks": {"checked": len(field_checks), "matched": field_match},
+        "extraSubtables": len(extras),
+        "mappingKinds": dict(Counter(item["kind"] for item in mappings)),
+        "mainColumns": {field: get_column_letter(col) for field, col in module["columns"].items() if col},
+        "columnResolution": module["resolution"],
+        "mainScreenshotPlacements": len(placements),
+        "mainScreenshotImagesRead": source_images_count,
+        "mainScreenshotImagesUsed": len(images_used),
+        "ignoredImagePlacements": source_images_count - len(placements),
+        "screenshotsBySlot": screenshots_slots,
+        "rowsWithScreenshots": screenshot_used,
+        "rowsWithoutScreenshots": len(rows) - screenshot_used,
     }
-    payload = {
-        "meta": meta,
-        "hierarchy": {"primary": ["千川", "抖店", "抖音罗盘"], "secondary": {"抖音罗盘": ["策略", "经营"]}},
-        "rows": rows,
-        "pathGroups": path_groups,
-        "errors": errors,
-        "duplicateGroups": duplicate_groups,
-        "tables": tables,
-        "mapping": mappings,
-        "extras": extra_found,
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="从数据对比展示页面全部模块构建只读原型")
+    parser.add_argument("--source", type=Path, default=DEFAULT_SOURCE)
+    args = parser.parse_args()
+    source_root = args.source.resolve()
+    assets = OUT_DIR / "assets"
+    screenshot_dir = assets / "screenshots"
+    mapping_dir = OUT_DIR / "映射校验"
+    assets.mkdir(parents=True, exist_ok=True)
+    mapping_dir.mkdir(parents=True, exist_ok=True)
+    screenshot_dir.mkdir(parents=True, exist_ok=True)
+    # A fresh derivation: remove only generated screenshot files, never source assets.
+    for old in screenshot_dir.glob("shot-*.*"):
+        old.unlink()
+
+    modules = []
+    all_mappings = []
+    total_extra = 0
+    for discovered in discover_sources(source_root):
+        cfg = discovered["config"]
+        order_path, mappings, extras = select_order_and_mapping(discovered)
+        discovered["orderPath"] = order_path["path"]
+        wb = openpyxl.load_workbook(discovered["mainPath"], data_only=False, read_only=False)
+        main_ws = wb[discovered["mainSheet"]]
+        actual_sheets = discovered["actualSheets"]
+        columns, headers, resolution = resolve_columns(main_ws, cfg)
+        discovered["columns"] = columns
+        discovered["resolution"] = resolution
+        screenshot_columns = {
+            columns["screenshotA"]: "A",
+            columns["screenshotB"]: "B" if columns["screenshotB"] else None,
+        }
+
+        # ---------- embedded screenshots ----------
+        source_images = list(main_ws._images)
+        placements = []
+        images_used = []
+        row_images: dict[int, dict[str, str]] = {}
+        for idx, image in enumerate(source_images, 1):
+            anchor = getattr(image, "anchor", None)
+            if anchor is None or not hasattr(anchor, "_from"):
+                continue
+            row_number = anchor._from.row + 1
+            col_number = anchor._from.col + 1
+            slot = screenshot_columns.get(col_number)
+            if slot is None:
+                continue
+            data = image._data()
+            ext = str(image.format or "png").lower()
+            if ext == "jpeg":
+                ext = "jpg"
+            digest = hashlib.sha1(data).hexdigest()
+            filename = f"shot-{digest[:16]}.{ext}"
+            target = screenshot_dir / filename
+            if not target.exists():
+                target.write_bytes(data)
+            row_images.setdefault(row_number, {})[slot] = f"assets/screenshots/{filename}"
+            placement = {"index": idx, "row": row_number, "col": col_number, "slot": slot, "file": filename}
+            placements.append(placement)
+            images_used.append(placement)
+
+        # ---------- main rows ----------
+        rows = []
+        errors = []
+        for rix in range(2, main_ws.max_row + 1):
+            raw = {name: (main_ws.cell(rix, col).value if col else None) for name, col in columns.items()}
+            if all(is_blank(value) for value in raw.values()):
+                continue
+            source_path = text_value(raw["sourcePath"])
+            secondary_path = text_value(raw["secondaryPath"]) if columns["secondaryPath"] else ""
+            secondary_usable = bool(secondary_path) and looks_like_path_text(secondary_path)
+            path_value = secondary_path if secondary_usable else source_path
+            path_source = "二级路径" if secondary_usable else ("路径" if source_path else "")
+            table = text_value(raw["table"])
+            missing = []
+            if not path_value:
+                missing.append("有效路径")
+            if not table:
+                missing.append("新版表名")
+            merged = []
+            if not path_value:
+                for label, col in (("有效路径", columns["sourcePath"]), ("有效路径", columns["secondaryPath"])):
+                    if not col:
+                        continue
+                    cell_addr = f"{get_column_letter(col)}{rix}"
+                    merged_range = merged_range_for(main_ws, rix, col)
+                    if merged_range:
+                        anchor_addr = ""
+                        for m in main_ws.merged_cells.ranges:
+                            if str(m) == merged_range:
+                                anchor_addr = f"{get_column_letter(m.min_col)}{m.min_row}"
+                                break
+                        merged.append({"field": label, "cell": cell_addr, "range": merged_range, "anchor": anchor_addr})
+            if not table:
+                cell_addr = f"{get_column_letter(columns['table'])}{rix}"
+                merged_range = merged_range_for(main_ws, rix, columns["table"])
+                if merged_range:
+                    merged.append({"field": "新版表名", "cell": cell_addr, "range": merged_range, "anchor": ""})
+
+            def text_field(name: str) -> str:
+                return text_value(raw.get(name))
+
+            row = {
+                "row": rix,
+                "serial": text_field("serial") or None,
+                "path": path_value,
+                "sourcePath": source_path,
+                "secondaryPath": secondary_path,
+                "secondaryUsable": secondary_usable,
+                "pathSource": path_source,
+                "pathCategory": classify_path(path_value, cfg) if path_value else "未分类",
+                "table": table,
+                "api": text_field("api"),
+                "shopScope": text_field("shopScope"),
+                "viewName": text_field("viewName"),
+                "filterShops": text_field("filterShops"),
+                "screenshots": {
+                    "A": row_images.get(rix, {}).get("A"),
+                    "B": row_images.get(rix, {}).get("B"),
+                },
+                "evidence": {
+                    "bbiDimension": raw_text(raw.get("bbiDimension")),
+                    "platformDimension": raw_text(raw.get("platformDimension")),
+                    "remark": raw_text(raw.get("remark")),
+                },
+                "rollback": {
+                    "bbi": raw_text(raw.get("bbiRollback")),
+                    "platform": raw_text(raw.get("platformRollback")),
+                },
+                "stats": {
+                    "fieldCount": as_number(raw.get("fieldCount")),
+                    "problemCount": as_number(raw.get("problemCount")),
+                    "diffCount": as_number(raw.get("diffCount")),
+                    "extraCount": as_number(raw.get("extraCount")),
+                    "missingCount": as_number(raw.get("missingCount")),
+                    "emptyCount": as_number(raw.get("emptyCount")),
+                },
+                "missing": missing,
+                "valid": len(missing) == 0,
+                "merged": merged,
+                "primary": False,
+                "duplicateGroupSize": 0,
+                "suppressedReason": None,
+            }
+            rows.append(row)
+            if missing:
+                label_text = "、".join(f"「{item}」" for item in missing)
+                errors.append({
+                    "row": rix, "missing": missing, "message": f"{label_text}为空",
+                    "path": path_value, "sourcePath": source_path, "secondaryPath": secondary_path,
+                    "table": table, "merged": merged,
+                })
+
+        valid_rows = [row for row in rows if row["valid"]]
+        groups: dict[str, list[dict]] = {}
+        for row in valid_rows:
+            groups.setdefault(row["path"], []).append(row)
+        duplicate_groups = []
+        preferred_map = SHARED_PATH_PRIMARY_TABLE.get(cfg["id"], {})
+        for path_value, group in groups.items():
+            preferred = preferred_map.get(path_value)
+            primary = next((row for row in group if row["table"] == preferred), group[0])
+            for row in group:
+                row["primary"] = row is primary
+                row["duplicateGroupSize"] = len(group)
+                if not row["primary"]:
+                    row["suppressedReason"] = "same_effective_path"
+            if len(group) > 1:
+                duplicate_groups.append({
+                    "path": path_value,
+                    "primaryRow": primary["row"],
+                    "primaryTable": primary["table"],
+                    "retainedRows": [
+                        {"row": row["row"], "table": row["table"]}
+                        for row in group if row is not primary
+                    ],
+                })
+        display_rows = [row for row in rows if row["valid"] and row["primary"]]
+
+        path_group_order: list[str]
+        if cfg["id"] == "operation":
+            path_group_order = list(OPERATION_CATEGORY_ORDER)
+            unknown_cats = sorted({row["pathCategory"] for row in display_rows} - set(path_group_order))
+            path_group_order.extend(unknown_cats)
+        else:
+            path_group_order = []
+            for row in display_rows:
+                if row["pathCategory"] not in path_group_order:
+                    path_group_order.append(row["pathCategory"])
+        counts = Counter(row["pathCategory"] for row in display_rows)
+        path_groups = [{"name": name, "count": counts.get(name, 0)} for name in path_group_order]
+        if sum(group["count"] for group in path_groups) != len(display_rows):
+            raise ValueError(f"{cfg['title']} 路径分类计数与展示路径数不一致")
+
+        # ---------- canonical table content ----------
+        canonical_set = {item["canonical"] for item in mappings}
+        main_table_set = {row["table"] for row in rows if row["table"]}
+        if main_table_set != canonical_set:
+            raise ValueError(
+                f"{cfg['title']} 主表表名集合与已填写顺序名单不一致："
+                f"仅主表有 {sorted(main_table_set - canonical_set)}，仅名单有 {sorted(canonical_set - main_table_set)}"
+            )
+        rows_by_table: dict[str, dict] = {}
+        for row in rows:
+            if row["table"] and row["table"] not in rows_by_table:
+                rows_by_table[row["table"]] = row
+        tables = {}
+        for mapping in mappings:
+            canonical = mapping["canonical"]
+            actual = mapping["actual"]
+            headers_sub, data_rows, dims = extract_sheet(wb[actual])
+            main_row = rows_by_table[canonical]
+            tables[canonical] = {
+                "canonical": canonical,
+                "actual": actual,
+                "actualPosition": mapping["actualPosition"],
+                "workbookPosition": mapping["workbookPosition"],
+                "order": mapping["order"],
+                "headers": headers_sub,
+                "rows": data_rows,
+                "columnCount": len(headers_sub),
+                "rowCount": len(data_rows),
+                "originRow": main_row["row"] if main_row["valid"] and main_row["primary"] else None,
+                "displayed": bool(main_row["valid"] and main_row["primary"]),
+                "path": main_row["path"],
+                "viewName": main_row["viewName"],
+                "dimensions": dims,
+            }
+        wb.close()
+
+        module_meta = make_module_meta(
+            discovered, rows, errors, groups, display_rows, path_groups, mappings, extras,
+            len(source_images), placements, images_used,
+        )
+        labels = {
+            "bbiDimension": "BBI采集维度", "bbiRollback": "BBI当前回滚周期", "remark": "备注",
+            **cfg["labels"],
+        }
+        module_payload = {
+            "id": cfg["id"],
+            "title": cfg["title"],
+            "shortTitle": cfg["shortTitle"],
+            "business": cfg["business"],
+            "businessName": cfg["businessName"],
+            "labels": labels,
+            "meta": module_meta,
+            "rows": rows,
+            "pathGroups": path_groups,
+            "errors": errors,
+            "duplicateGroups": duplicate_groups,
+            "tables": tables,
+            "mapping": mappings,
+            "extras": extras,
+        }
+        modules.append(module_payload)
+        all_mappings.append(module_payload)
+        total_extra += len(extras)
+        print(json.dumps({
+            "module": cfg["title"], "main": discovered["mainPath"].name, "order": discovered["orderPath"].name,
+            "rows": len(rows), "displayed": len(display_rows), "groups": path_groups,
+            "mappedTables": len(mappings), "extra": len(extras), "imagesRead": len(source_images),
+            "imagesUsed": len(placements),
+        }, ensure_ascii=False))
+
+    if not modules:
+        raise ValueError("没有生成任何模块数据")
+    now = datetime.now().astimezone().isoformat(timespec="seconds")
+    meta = {
+        "schemaVersion": "2.0",
+        "generatedAt": now,
+        "sourceRoot": "源数据/数据对比展示页面",
+        "moduleCount": len(modules),
+        "moduleOrder": [module["id"] for module in modules],
+        "mainRecords": sum(module["meta"]["mainRecords"] for module in modules),
+        "validRecords": sum(module["meta"]["validRecords"] for module in modules),
+        "displayedPathRows": sum(module["meta"]["displayedPathRows"] for module in modules),
+        "suppressedDuplicateRows": sum(module["meta"]["suppressedDuplicateRows"] for module in modules),
+        "mappedTables": sum(module["meta"]["mappedTables"] for module in modules),
+        "totalSubtables": sum(module["meta"]["totalSubtables"] for module in modules),
+        "extraSubtables": total_extra,
+        "moduleMeta": {module["id"]: module["meta"] for module in modules},
     }
+    payload = {"meta": meta, "modules": modules}
     (assets / "data.js").write_text(
         "window.APP_DATA = " + json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + ";\n",
         encoding="utf-8",
     )
 
-    # ---------- mapping report ----------
-    path_source_counts = meta["pathSourceCounts"]
-    main_col_letters = meta["mainColumns"]
-    width_text = lambda counts: "、".join(str(value) for value in sorted(counts))
-    if secondary_resolution["mode"] == "inferred":
-        secondary_note = (
-            f"- **二级路径列识别：**本次源表 `{main_col_letters['secondaryPath']}` 列表头为空；"
-            f"该列位于「路径」与「妙搭」之间，且 {secondary_resolution['nonBlankValues']} 个非空值全部为路径文本，"
-            "因此按列位与值证据识别为「二级路径」列。若后续源表补上表头，则优先按表头精确定位。"
-        )
-    else:
-        secondary_note = "- **二级路径列识别：**按第一行「二级路径」表头精确定位。"
+    # ---------- mapping report (generated from the same run as the payload) ----------
     lines = [
         "# 子表名映射校验报告",
         "",
-        "## 结论",
-        "",
-        f"- 主表有效记录 **{len(rows)}** 条；有效路径 **{len(groups)}** 个；路径详情入口 **{len(display_rows)}** 个；校验异常 **{len(errors)}** 条。",
-        f"- 「二级路径」非空并采用二级路径 **{path_source_counts['secondaryPath']}** 条；「二级路径」为空回退到「路径」**{path_source_counts['fallbackPath']}** 条。",
-        f"- 共用同一有效路径而未单独生成入口的底层记录 **{len(valid_rows) - len(display_rows)}** 条；这些记录仍保留在底层数据与映射校验中。",
-        f"- 主表 45 个「新版表名」均在《子表名顺序名单》中；{len(mappings)} 个规范名已按固定顺序映射到数据工作簿的 **{len(mapped_sheets)}** 张子表。",
-        f"- 当前工作簿共有 **{len(actual_sheets)}** 张子表，其中 **{len(extra_found)}** 张不在顺序名单中，未参与本次映射。",
-        f"- 映射类型：精确同名 **{kind_counts.get('exact', 0)}**、超长名截断为前缀 **{kind_counts.get('prefix', 0)}**、恢复工作表名 **{kind_counts.get('recovered', 0)}**。",
-        f"- 前 30 条记录中有「字段数」的记录与对应子表数据行数抽核 **{len(field_checks)}** 条，其中 **{field_match}** 条一致，**{len(field_checks) - field_match}** 条因源表附注行多 1 行。映射以固定顺序为主依据；本版 45 条实际标签均与规范名精确同名，不依赖字段数或名称相似度推断。",
-        "",
-        "## 主表表头与校验口径",
-        "",
-        f"- 主表按第一行表头名称动态定位字段，不依赖固定列号：路径 `{main_col_letters['sourcePath']}` 列、二级路径 `{main_col_letters['secondaryPath']}` 列、新版表名 `{main_col_letters['table']}` 列、对应视图名 `{main_col_letters['viewName']}` 列、截图 A `{main_col_letters['screenshotA']}` 列、截图 B `{main_col_letters['screenshotB']}` 列；其余字段同样按表头名称定位。",
-        "- **有效路径的取值规则：**「二级路径」非空时取「二级路径」；为空时回退取「路径」。",
-        "- **报错规则：**有效路径为空或「新版表名」为空时，记录原始 Excel 行号、缺失字段及合并区域信息，不生成对应路径或子表入口。",
-        secondary_note,
-        "",
-        "## 经营区路径分类口径",
-        "",
-        "- 仅用于经营区路径分类：先去掉平台前缀 `抖音-电商罗盘-` 或 `抖音罗盘-`；若下一段为「经营」也跳过；再取下一段原始分类名。按已确认口径把「商品列表」并入「商品」。有效路径及各详情区内容不改写。",
-        "- 经营区底层仍按以下 13 个分类固定顺序定义；路径为空的分类在渲染时整块跳过，不生成标题、计数、占位文字、外框或空白间距。总览与路径板块导航都只展示有路径的分类。",
-        f"- 当前 {len(display_rows)} 个展示路径分布在 {path_group_count} 个有数据的分类中，零路径分类 {len(path_groups) - path_group_count} 个。按页面顺序逐类计数："
-        + "、".join(f"{group['name']} {group['count']} 条" for group in path_groups)
-        + "。",
-        "",
-        "## 双层展示、详情层级与路径搜索口径",
-        "",
-        f"- 第一层总览（index.html）按分类与路径顺序展示 {len(display_rows)} 条路径链接，不内嵌路径详情、截图或子表；点击任一链接进入 detail.html?row={{Excel行号}}。第二层独立详情页只展示该条路径的 01–04 详情及新版表名对应的内嵌子表；路径入口不折叠、不分页。",
-        "- 详情沿用四区结构：01 截图证据区只保留截图 A/B 两个等宽卡片（不再显示「路径涵盖的店铺」行）；02 口径对照区为三张等宽卡片；03 回滚周期区为两张等宽卡片，文字均居中。桌面端并排时，由同排比对逻辑以本排卡片的自然最大高度为准，统一设置为同排每一张卡片的高度；窄屏单列时各卡独占一排，清除桌面端最小高度、按内容自然显示，返回桌面或视口变化后重新比对。",
-        "- 04 字段统计区整体删除；「字段数」只在路径头最右侧保留原胶囊（空值显示「未填写」）。原 05「新版表名」顺延为 04，表名链接仍位于标题行右侧并定位到紧邻的内嵌子表，不重复表名框或副标题。",
-        "- 总览与详情页均设固定搜索框（宽屏固定在左上侧栏，窄屏回退到正常文档流）。搜索仍仅对 44 条展示路径的原文做区分大小写、保留空白的连续子串匹配；不搜索分类、说明、字段名、截图或底层保留记录，也不筛选、重排或改写原列表。左侧固定路径板块导航按固定顺序指向各分类第一条路径。跳转定位在浏览器地址栏下方额外保留 96px 空白，避免路径标题被浏览器顶部控件遮挡。",
-        "- 搜索结果以临时浮层展示。在总览点击结果进入对应详情页，在详情页点击结果切换到目标详情或定位当前路径，并清空输入；Esc、关闭按钮或点击外部只关闭浮层，保留输入内容。",
-        "",
-        "## 共用有效路径的展示选择",
-        "",
-        "同一有效路径只显示该路径本身，只生成一个路径详情入口及一份详情页内嵌子表；不按底层子表重复列入口。下表列明为展示选定保留哪一条记录，其余记录只保留在底层数据与映射校验中，不提供入口。",
-        "",
-        "| 有效路径 | 唯一展示记录（Excel 行号） | 展示的新版表名 | 保留映射但不生成入口的记录 |",
-        "|---|---|---|---|",
-    ]
-    if duplicate_groups:
-        for group in duplicate_groups:
-            retained = "<br>".join(
-                f"第 {item['row']} 行：`{item['table']}`" for item in group["retainedRows"]
-            )
-            lines.append(
-                f"| {group['path']} | 第 {group['primaryRow']} 行 | `{group['primaryTable']}` | {retained} |"
-            )
-    else:
-        lines.append("| — | — | — | — |")
-    lines += [
-        "",
-        "## 映射规则",
-        "",
-        "1. 依据《子表名顺序名单》（Sheet1）中 45 条规范名与数据工作簿 50 张子表的物理顺序一一对齐。",
-        "2. 跳过不在顺序名单中、也不被主表「新版表名」引用的 5 张额外子表。",
-        "3. 以固定顺序为主键，并核对实际标签与规范名的关系。若工作表名超 31 个字符，可能被截断为前缀或显示为 `Recovered_Sheet*`；届时按顺序位次并辅以名称前缀等证据核对。本版 45 条全部为精确同名。",
-        "4. 交付副本《子表名顺序名单_含文件子表名.xlsx》的 C 列已逐条填入并复核映射值。当前源目录提供的是已填写版本；构建脚本同时兼容只有规范名的空名单与已填写名单，不对源文件的空白状态作假定。",
-        "",
-        "## 45 条映射明细",
-        "",
-        "| 顺序 | 真实子表名（规范名） | 文件子表名（数据工作簿实际标签） | 工作簿位置 | 核对方式 |",
-        "|---:|---|---|---:|---|",
-    ]
-    kind_label = {"exact": "精确同名", "prefix": "名称前缀一致（超长截断）", "recovered": "恢复工作表名（按顺序）"}
-    for m in mappings:
-        lines.append(
-            f"| {m['order']} | `{m['canonical']}` | `{m['actual']}` | {m['actualPosition']} | {kind_label[m['kind']]} |"
-        )
-    lines += ["", "## 排除的 5 张额外子表（不删除，仅不纳入本轮 45 条映射）", ""]
-    for name in extra_found:
-        lines.append(f"- 位置 {actual_sheets.index(name) + 1}：`{name}`")
-    lines += [
-        "",
-        "## 主表校验异常（按原始工作表行号）",
+        f"- 生成时间：{now}",
+        f"- 当前共接入 **{len(modules)}** 个模块：{'、'.join(module['title'] for module in modules)}。",
+        f"- 合计有效记录 **{meta['validRecords']}** 条，页面展示路径 **{meta['displayedPathRows']}** 条；有效路径为空的异常 **{sum(len(module['errors']) for module in modules)}** 条。",
+        f"- 合计映射子表 **{meta['mappedTables']}** 张，工作簿实际子表 **{meta['totalSubtables']}** 张；未纳入名单且不参与页面内容的额外子表 **{total_extra}** 张。",
+        "- 顺序名单只在源文件中填写「文件子表名」列；构建脚本只读取，不回写源工作簿。策略与抖店的清单在本次修改前 C 列为空，本次已按各自主工作簿实际的非主表顺序回填。经营目录同时存在空白版和已填写版，本版选用已填写版。",
         "",
     ]
-    if errors:
+    for module in modules:
+        m = module["meta"]
         lines += [
-            "| Excel 行号 | 缺失字段 | 单元格 | 合并区域 | 说明 |",
-            "|---:|---|---|---|---|",
+            f"## {module['title']}（{module['id']}）",
+            "",
+            f"- 主工作簿：`{m['sourceRelativePath']}`；主表：`{m['mainSheet']}`；使用顺序文件：`{m['orderFileName']}`。",
+            f"- 主表记录 {m['mainRecords']} 条，有效 {m['validRecords']} 条，页面展示 {m['displayedPathRows']} 条；有效路径使用二级路径 {m['pathSourceCounts']['secondaryPath']} 条、回退路径 {m['pathSourceCounts']['fallbackPath']} 条；共用路径仅保留代表入口 {m['suppressedDuplicateRows']} 条，异常 {m['errorRows']} 条。",
+            f"- 映射 {m['mappedTables']} 张子表，实际子表 {m['totalSubtables']} 张，额外子表 {m['extraSubtables']} 张；映射类型 {m['mappingKinds']}。",
+            f"- 有效路径解析：只有二级路径非空且符合路径文本形态（以「抖音」或「直播」开头并含至少两个 `-`）才采用；`未找到` 等说明文字回退使用「路径」列。",
+            f"- 分类顺序及计数：" + "、".join(f"{group['name']} {group['count']} 条" for group in module["pathGroups"]) + "。",
+            f"- 内嵌截图：读取 {m['mainScreenshotImagesRead']} 个；按主表截图 A/B 列实际锚点采用 {m['mainScreenshotImagesUsed']} 个，忽略不在有效截图列的锚点 {m['ignoredImagePlacements']} 个；A 列有图 {m['screenshotsBySlot']['A']} 条、B 列有图 {m['screenshotsBySlot']['B']} 条；完全无截图的记录 {m['rowsWithoutScreenshots']} 条。",
+            f"- 表头定位：`{json.dumps(m['mainColumns'], ensure_ascii=False)}`；二级路径识别：{m['columnResolution'].get('secondaryPath', {}).get('reason', '')}；截图 B 识别：{m['columnResolution'].get('screenshotB', {}).get('reason', '')}。",
         ]
-        for err in errors:
-            for item in err["merged"]:
-                note = f"{item['cell']} 位于合并区域 {item['range']}，所属报错字段为「{item['field']}」。"
-                lines.append(f"| {err['row']} | {'、'.join(err['missing'])} | {item['cell']} | {item['range']} | {note} |")
-            if not err["merged"]:
-                lines.append(f"| {err['row']} | {'、'.join(err['missing'])} | — | — | 源表单元格为空。 |")
-    else:
-        lines.append("**校验通过：未发现有效路径或新版表名为空的记录，异常数为 0。**")
+        if module["duplicateGroups"]:
+            for group in module["duplicateGroups"]:
+                retained_text = "，".join(f"行 {item['row']} `{item['table']}`" for item in group["retainedRows"])
+                lines.append(f"- 共用路径「{group['path']}」：展示行 {group['primaryRow']}（`{group['primaryTable']}`），保留不展示入口 {retained_text}。")
+        if module["extras"]:
+            lines.append(f"- 未纳入映射的额外子表（不删除）：" + "、".join(f"`{name}`" for name in module["extras"]))
+        lines += ["", "| 顺序 | 真实子表名 | 文件子表名（实际标签） | 实际子表位置 | 核对方式 |", "|---:|---|---|---:|---|"]
+        kind_label = {"exact": "精确同名", "prefix": "名称前缀一致", "recovered": "恢复工作表名（按顺序）"}
+        for item in module["mapping"]:
+            lines.append(f"| {item['order']} | `{item['canonical']}` | `{item['actual']}` | {item['actualPosition']} | {kind_label[item['kind']]} |")
+        lines.append("")
     lines += [
+        "## 页面截图规则",
         "",
-        "> 归并口径：有效路径允许一对多映射多张子表。当前原型按有效路径去重展示；共用路径中未选中的记录即使其原始路径为合并区域的非锚点单元格，也不再作为“路径为空”报错，因为「二级路径」已提供独立有效路径。",
+        "- 每条路径详情只在「01 截图证据区」渲染实际存在截图的字段；某一字段无图时不生成卡片、不占位。",
+        "- 两个字段都有截图时并排显示；只有一个字段有截图时单独居中显示。",
         "",
-        "## 显示口径与边界",
+        "## 未纳入页面的范围",
         "",
-        "- 本版 45 条规范名均与实际工作表标签精确同名，没有出现截断或 `Recovered_Sheet*`。详情页内嵌子表以规范「新版表名」为数据键；如后续新表触发 Excel 31 字符限制，实际标签仍只作为可读元数据，不单独作为数据键，展示内容取当前实际标签对应的子表。",
-        f"- 页面内嵌子表不假设固定表头：源工作簿全部 {len(actual_sheets)} 张子表实测 {len(all_shape_counts)} 种表头组合、列数为 {width_text(all_width_counts)}；已映射的 {len(tables)} 张子表含 {len(mapped_shape_counts)} 种表头组合、列数为 {width_text(mapped_width_counts)}；其中实际展示入口对应的 {len(displayed_tables)} 张子表含 {len(displayed_shape_counts)} 种表头组合、列数为 {width_text(displayed_width_counts)}。原型逐表读取列名与列序，不硬编码表头或列数；内嵌子表的表头与单元格文字均居中显示。",
-        "- 只剔除右端/底部既无表头又无数据的纯格式空白区；带表头的空列、中间空行原样保留。",
+        "- 主表内没有有效路径或没有表名的记录只在数据中保留为错误记录，不生成路径入口。",
+        "- 顺序名单之外的额外子表不进入页面，也不会被删除。",
         "",
     ]
     (mapping_dir / "映射校验报告.md").write_text("\n".join(lines), encoding="utf-8")
+    # Remove the single-module generated workbook from the earlier build; it is now stale.
+    stale_copy = mapping_dir / "子表名顺序名单_含文件子表名.xlsx"
+    if stale_copy.exists():
+        stale_copy.unlink()
 
-    print(json.dumps({"meta": meta, "pathGroups": path_groups, "kindCounts": kind_counts, "fieldMatch": field_match, "source": str(source)}, ensure_ascii=False, indent=2))
+    print("TOTAL", json.dumps({
+        "modules": len(modules), "validRecords": meta["validRecords"], "displayedPathRows": meta["displayedPathRows"],
+        "mappedTables": meta["mappedTables"], "totalSubtables": meta["totalSubtables"], "extraSubtables": total_extra,
+    }, ensure_ascii=False))
     print("WROTE", assets / "data.js")
-    print("WROTE", mapping_dir / "子表名顺序名单_含文件子表名.xlsx")
     print("WROTE", mapping_dir / "映射校验报告.md")
     print("SCREENSHOT_FILES", len(list(screenshot_dir.glob("shot-*.*"))))
 

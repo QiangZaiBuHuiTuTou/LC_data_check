@@ -3,44 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
-  <meta name="theme-color" content="#f4f7fb">
-  <meta name="description" content="抖音罗盘路径详情：查看单条经营路径的截图证据、口径对照、回滚周期与原始子表。">
-  <title>路径详情 · 抖音罗盘</title>
-  <link rel="stylesheet" href="assets/styles.css">
+  <title>正在打开路径详情 · 数据对照</title>
+  <script>
+    (function () {
+      var params = new URLSearchParams(window.location.search);
+      var moduleId = params.get('module') || 'operation';
+      var row = Number(params.get('row')) || 0;
+      window.location.replace('index.html#/detail/' + encodeURIComponent(moduleId) + '/' + row);
+    })();
+  </script>
 </head>
-<body data-page="detail">
-  <main id="app" class="app single-page-app detail-page-app" tabindex="-1"></main>
-
-  <dialog id="lightbox" class="lightbox" aria-label="截图放大查看">
-    <div class="lightbox-shell">
-      <div class="lightbox-bar">
-        <div class="lightbox-heading">
-          <span class="lightbox-kicker">截图放大查看</span>
-          <strong id="lightbox-title"></strong>
-        </div>
-        <div class="lightbox-controls">
-          <button class="lb-btn" type="button" data-action="zoom-out" aria-label="缩小截图">−</button>
-          <span class="lb-zoom" id="zoom-label" aria-live="polite">100%</span>
-          <button class="lb-btn" type="button" data-action="zoom-in" aria-label="放大截图">+</button>
-          <button class="lb-btn lb-reset" type="button" data-action="zoom-reset">适应窗口</button>
-          <span class="lb-divider" aria-hidden="true"></span>
-          <button class="lb-btn lb-close" type="button" data-action="close-lightbox" aria-label="关闭截图查看">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-          </button>
-        </div>
-      </div>
-      <div class="lightbox-stage" id="lightbox-stage" tabindex="0" aria-label="截图查看区域，放大后可拖动平移">
-        <img id="lightbox-img" alt="">
-      </div>
-      <div class="lightbox-foot">
-        <span id="lightbox-caption"></span>
-        <span>放大后拖动平移 · Esc 关闭</span>
-      </div>
-    </div>
-  </dialog>
-
-  <script src="assets/data.js"></script>
-  <script src="assets/app.js"></script>
+<body>
+  <p>旧版路径链接已转到单页原型，请稍候……</p>
 </body>
 </html>

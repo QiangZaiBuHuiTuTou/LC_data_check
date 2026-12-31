@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#f4f7fb">
+  <meta name="description" content="抖音罗盘策略、经营与抖店数据对照原型：按业务板块浏览路径分类，并进入独立页面查看每条有效路径的完整详情。">
+  <title>数据对照 · 抖音罗盘 / 抖店</title>
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body data-page="index">
+  <main id="app" class="app single-page-app" tabindex="-1"></main>
+
+  <dialog id="lightbox" class="lightbox" aria-label="截图放大查看">
+    <div class="lightbox-shell">
+      <div class="lightbox-bar">
+        <div class="lightbox-heading">
+          <span class="lightbox-kicker">截图放大查看</span>
+          <strong id="lightbox-title"></strong>
+        </div>
+        <div class="lightbox-controls">
+          <button class="lb-btn" type="button" data-action="zoom-out" aria-label="缩小截图">−</button>
+          <span class="lb-zoom" id="zoom-label" aria-live="polite">100%</span>
+          <button class="lb-btn" type="button" data-action="zoom-in" aria-label="放大截图">+</button>
+          <button class="lb-btn lb-reset" type="button" data-action="zoom-reset">适应窗口</button>
+          <span class="lb-divider" aria-hidden="true"></span>
+          <button class="lb-btn lb-close" type="button" data-action="close-lightbox" aria-label="关闭截图查看">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="lightbox-stage" id="lightbox-stage" tabindex="0" aria-label="截图查看区域，放大后可拖动平移">
+        <img id="lightbox-img" alt="">
+      </div>
+      <div class="lightbox-foot">
+        <span id="lightbox-caption"></span>
+        <span>放大后拖动平移 · Esc 关闭</span>
+      </div>
+    </div>
+  </dialog>
+
+  <script src="assets/online_adapter.js"></script>
+  <script src="assets/data.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

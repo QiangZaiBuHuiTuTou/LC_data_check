@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>正在打开路径详情 · 数据对照</title>
+  <script>
+    (function () {
+      var params = new URLSearchParams(window.location.search);
+      var moduleId = params.get('module') || 'operation';
+      var row = Number(params.get('row')) || 0;
+      window.location.replace('index.html#/detail/' + encodeURIComponent(moduleId) + '/' + row);
+    })();
+  </script>
+</head>
+<body>
+  <p>旧版路径链接已转到单页原型，请稍候……</p>
+</body>
+</html>

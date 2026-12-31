@@ -1,0 +1,11 @@
+key,value
+schema_version,2.0
+generated_at,2026-12-31T15:51:40+08:00
+source_root,源数据/数据对比展示页面
+module_order_json,"[""strategy"",""operation"",""doudian""]"
+displayed_path_count,66
+published_table_count,66
+published_cell_record_count,13942
+cells_split_at,10000
+cells_part_a_count,10000
+cells_part_b_count,3942

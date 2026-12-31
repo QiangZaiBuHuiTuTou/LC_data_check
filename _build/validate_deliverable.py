@@ -1,21 +1,46 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""Independent read-only checks for the prototype payload and its evidence files."""
+"""Independent v2.0 acceptance checks for the multi-module LC_data_check prototype.
+
+Run from any working directory:
+    python _build/validate_deliverable.py
+
+The script reads the source workbooks and the packed front-end data separately.
+It never writes to the source workbooks or to assets/data.js.
+"""
 from __future__ import annotations
 
-import hashlib
 import json
+import csv
 import re
+import struct
+import sys
+import warnings
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
 import openpyxl
 
-OUT_DIR = Path(__file__).resolve().parents[1]
-SOURCE = OUT_DIR / "源数据" / "抖音罗盘" / "经营"
-MAIN_FILE = "抖音电商罗盘-全店成交分析_退款分析_商品卡_商品_直播_达人_短视频-字段清单.xlsx"
-ORDER_FILE = "子表名顺序名单.xlsx"
-FILLED_ORDER_FILE = "子表名顺序名单_含文件子表名.xlsx"
+warnings.filterwarnings("ignore", category=UserWarning)
+ROOT = Path(__file__).resolve().parents[1]
+DATA_JS = ROOT / "assets" / "data.js"
+SOURCE_ROOT = ROOT / "源数据" / "数据对比展示页面"
+EXPECTED_MODULES = ["strategy", "operation", "doudian"]
+EXPECTED_IDS = {
+    "strategy": ("抖音罗盘·策略", 9),
+    "operation": ("抖音罗盘·经营", 45),
+    "doudian": ("抖店", 13),
+}
+failures: list[str] = []
+checks = 0
+
+
+def check(condition: bool, message: str) -> None:
+    global checks
+    checks += 1
+    if not condition:
+        failures.append(message)
+
+
 def raw_text(value) -> str:
     if value is None:
         return ""
@@ -32,342 +57,264 @@ def is_blank(value) -> bool:
     return value is None or (isinstance(value, str) and value.strip() == "")
 
 
-def as_number(value):
-    if value is None or isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
-        if isinstance(value, float) and not value.is_integer():
-            return value
-        return int(value)
-    text = str(value).strip()
-    if text.isdigit():
-        return int(text)
-    return None
-
-
-def path_category(path: str) -> str:
-    segments = [part.strip() for part in path.split("-")]
-    for prefix in (("抖音", "电商罗盘"), ("抖音罗盘",)):
-        if tuple(segments[: len(prefix)]) == prefix:
-            segments = segments[len(prefix) :]
+def extract_sheet(ws):
+    all_rows = list(ws.iter_rows(values_only=True))
+    right = 0
+    for row_values in all_rows:
+        for idx, value in enumerate(row_values, 1):
+            if not is_blank(value):
+                right = max(right, idx)
+    if right == 0:
+        return [], [], 0, 0
+    last = 0
+    for r_idx in range(len(all_rows), 0, -1):
+        if any(not is_blank(value) for value in all_rows[r_idx - 1][:right]):
+            last = r_idx
             break
-    if segments and segments[0] == "经营":
-        segments = segments[1:]
-    category = segments[0] if segments and segments[0] else "未分类"
-    # Confirmed display-only merge: the 商品列表 path belongs to the 商品 group.
-    return {"商品列表": "商品"}.get(category, category)
+    headers = [raw_text(value) for value in all_rows[0][:right]]
+    rows = [[raw_text(value) for value in all_rows[r_idx][:right]] for r_idx in range(1, last)]
+    return headers, rows, len(headers), len(rows)
 
 
-def main() -> None:
-    raw = (OUT_DIR / "assets" / "data.js").read_text(encoding="utf-8").strip()
-    prefix = "window.APP_DATA = "
-    assert raw.startswith(prefix) and raw.endswith(";"), "unexpected data.js envelope"
-    data = json.loads(raw[len(prefix):-1])
+def png_size(path: Path):
+    data = path.read_bytes()
+    if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
+        return None
+    return struct.unpack(">II", data[16:24])
+
+
+def main() -> int:
+    text = DATA_JS.read_text(encoding="utf-8")
+    check(text.startswith("window.APP_DATA = "), "assets/data.js 缺少 window.APP_DATA 前缀")
+    body = text[len("window.APP_DATA = ") :].strip()
+    check(body.endswith(";"), "assets/data.js 缺少末尾分号")
+    data = json.loads(body.rstrip(";"))
+    check(set(data) == {"meta", "modules"}, "data.js 顶层字段应仅为 meta/modules")
     meta = data["meta"]
-    rows = data["rows"]
-    valid_rows = [row for row in rows if row["valid"]]
-    display_rows = [row for row in valid_rows if row["primary"]]
-    retained_rows = [row for row in valid_rows if not row["primary"]]
+    modules = data["modules"]
+    check(meta["schemaVersion"] == "2.0", "meta.schemaVersion 必须为 2.0")
+    check(meta["sourceRoot"] == "源数据/数据对比展示页面", "meta.sourceRoot 应为新的统一源数据目录")
+    check(meta["moduleOrder"] == EXPECTED_MODULES, "meta.moduleOrder 顺序不正确")
+    check([m["id"] for m in modules] == EXPECTED_MODULES, "modules 应包含 strategy / operation / doudian")
+    check(meta["moduleCount"] == 3, "meta.moduleCount 应为 3")
 
-    # 1) Main-table validation and routing rules.
-    assert len(rows) == 45 and len(valid_rows) == 45
-    assert data["errors"] == [] and meta["errorRows"] == 0
-    assert len(display_rows) == 44 and len(retained_rows) == 1
-    assert len({row["path"] for row in valid_rows}) == 44
-    assert len({row["path"] for row in display_rows}) == 44
-    assert all(row["valid"] and row["path"] and row["table"] for row in rows)
-    assert all(row["path"] == (row["secondaryPath"] or row["sourcePath"]) for row in rows)
-    assert all(row["pathSource"] == ("二级路径" if row["secondaryPath"] else "路径") for row in rows)
-    assert len({row["table"] for row in rows}) == 45
-    assert set(data["tables"]) == {row["table"] for row in rows}
-    assert len(data["tables"]) == 45
-    assert meta["mainRecords"] == 45 and meta["validRecords"] == 45
-    assert meta["validPathRows"] == 44 and meta["effectivePaths"] == 44
-    assert meta["displayedPathRows"] == 44 and meta["suppressedDuplicateRows"] == 1
-    assert meta["pathSourceCounts"] == {"secondaryPath": 20, "fallbackPath": 25}
-    assert meta["mappedTables"] == 45 and meta["totalSubtables"] == 50 and meta["extraSubtables"] == 5
-    shared_path = "抖音罗盘-经营-数据工厂-自助取数-取数配置-维度选择-商品"
-    shared = [row for row in rows if row["path"] == shared_path]
-    assert [(row["row"], row["table"], row["primary"]) for row in shared] == [
-        (33, "dylp086_dylp_jy_sjgc_zzqs_sp", False),
-        (34, "dylp055_dylp_jy_sjgc_zzqs_product_brand", True),
-    ]
-    assert all(row["duplicateGroupSize"] == 2 for row in shared)
-    assert retained_rows[0]["row"] == 33 and retained_rows[0]["suppressedReason"] == "same_effective_path"
-    assert data["duplicateGroups"] == [{
-        "path": shared_path,
-        "primaryRow": 34,
-        "primaryTable": "dylp055_dylp_jy_sjgc_zzqs_product_brand",
-        "retainedRows": [{"row": 33, "table": "dylp086_dylp_jy_sjgc_zzqs_sp"}],
-    }]
-    assert {row["table"] for row in display_rows} == {name for name, table in data["tables"].items() if table["displayed"]}
+    total_rows = total_valid = total_display = total_tables = total_subtables = 0
+    all_referenced_shots: set[str] = set()
 
-    # Effective paths are grouped only for display; the raw path text remains unchanged.
-    category_counts = {}
-    for row in display_rows:
-        expected_category = path_category(row["path"])
-        assert row["pathCategory"] == expected_category
-        category_counts[expected_category] = category_counts.get(expected_category, 0) + 1
-    expected_groups = [
-        {"name": "首页", "count": 1},
-        {"name": "交易", "count": 15},
-        {"name": "直播", "count": 14},
-        {"name": "短视频", "count": 2},
-        {"name": "商品卡", "count": 3},
-        {"name": "搜索", "count": 0},
-        {"name": "达人", "count": 1},
-        {"name": "商品", "count": 5},
-        {"name": "营销", "count": 0},
-        {"name": "体验", "count": 0},
-        {"name": "人群", "count": 0},
-        {"name": "市场", "count": 1},
-        {"name": "数据工厂", "count": 2},
-    ]
-    assert category_counts == {group["name"]: group["count"] for group in expected_groups if group["count"] > 0}
-    assert data["pathGroups"] == expected_groups
-    assert [group["name"] for group in data["pathGroups"] if group["count"] == 0] == ["搜索", "营销", "体验", "人群"]
-    assert meta["pathGroupCount"] == 13
-    assert sum(1 for group in data["pathGroups"] if group["count"] > 0) == 9
-    assert sum(group["count"] for group in data["pathGroups"]) == len(display_rows)
+    for module in modules:
+        mid = module["id"]
+        mmeta = module["meta"]
+        expected_title, expected_main = EXPECTED_IDS[mid]
+        check(module["title"] == expected_title, f"{mid}: 标题不正确")
+        check(mmeta["mainRecords"] == expected_main, f"{mid}: 主表记录数不是 {expected_main}")
+        check(mmeta["displayedPathRows"] == sum(1 for r in module["rows"] if r["primary"]), f"{mid}: displayedPathRows 与展示行数不一致")
+        check(mmeta["validRecords"] == sum(1 for r in module["rows"] if r["valid"]), f"{mid}: validRecords 与 valid 行数不一致")
+        check(not module["errors"], f"{mid}: 仍有解析错误 {module['errors'][:2]}")
+        check(len(module["rows"]) == mmeta["mainRecords"], f"{mid}: rows 数与主表记录数不一致")
+        check(all(r["valid"] for r in module["rows"]), f"{mid}: 存在未通过字段映射的主表行")
+        check([r["row"] for r in module["rows"]] == list(range(2, mmeta["mainRecords"] + 2)), f"{mid}: 主表行号不连续")
 
-    # 2) Every mapped sheet: fixed-order physical alignment + exact cell-text snapshot.
-    wb = openpyxl.load_workbook(SOURCE / MAIN_FILE, data_only=False)
-    main_ws = wb["主表"]
-    main_headers = {raw_text(cell.value): cell.column for cell in main_ws[1] if raw_text(cell.value)}
-    assert all(label in main_headers for label in ("路径", "妙搭", "新版表名"))
-    assert [main_headers[label] for label in ("路径", "妙搭", "新版表名")] == [2, 4, 13]
-    # The refreshed source has 20 path values in C but C1's header is blank.
-    # Independently discover C from position and value evidence rather than trusting payload meta.
-    assert raw_text(main_ws.cell(1, 3).value).strip() == ""
-    c_values = [raw_text(main_ws.cell(row, 3).value).strip() for row in range(2, main_ws.max_row + 1)]
-    c_nonblank = [value for value in c_values if value]
-    assert len(c_nonblank) == 20
-    assert all(len(value) >= 4 and value.count("-") >= 2 and value.startswith(("抖音", "直播")) for value in c_nonblank)
-    assert meta["secondaryPathColumnResolution"]["mode"] == "inferred"
-    assert meta["secondaryPathColumnResolution"]["column"] == "C"
-    assert meta["secondaryPathColumnResolution"]["nonBlankValues"] == 20
-    source_records = []
-    for row_number in range(2, main_ws.max_row + 1):
-        values = [main_ws.cell(row_number, col).value for col in range(1, main_ws.max_column + 1)]
-        if all(is_blank(value) for value in values):
-            continue
-        source_path = raw_text(main_ws.cell(row_number, main_headers["路径"]).value).strip()
-        secondary_path = raw_text(main_ws.cell(row_number, 3).value).strip()
-        source_records.append((
-            row_number,
-            source_path,
-            secondary_path,
-            secondary_path or source_path,
-            raw_text(main_ws.cell(row_number, main_headers["新版表名"]).value).strip(),
-        ))
-    assert len(source_records) == 45
-    assert [
-        (row["row"], row["sourcePath"], row["secondaryPath"], row["path"], row["table"])
-        for row in rows
-    ] == source_records, "payload path resolution differs from source workbook"
-    assert meta["mainColumns"]["secondaryPath"] == "C"
-    # The third field-stat display name was renamed to「BBI缺失字段」, but the
-    # confirmed data source is still the original S-column「BBI多余字段」.
-    # The workbook separately has a T-column named「BBI缺失字段」; never swap it in.
-    assert raw_text(main_ws["S1"].value).strip().startswith("BBI多余字段")
-    assert raw_text(main_ws["T1"].value).strip().startswith("BBI缺失字段")
-    assert meta["mainColumns"]["extraCount"] == "S"
-    stat_columns = {"fieldCount": "P", "problemCount": "Q", "extraCount": "S", "emptyCount": "U"}
-    for row in rows:
-        source_stats = {
-            field: as_number(main_ws[f"{column}{row['row']}"].value)
-            for field, column in stat_columns.items()
-        }
-        assert row["stats"] == source_stats, (
-            f"row {row['row']} field-stat snapshot differs from source P/Q/S/U"
-        )
-    order_path = next(
-        (candidate for candidate in (SOURCE / ORDER_FILE, SOURCE / FILLED_ORDER_FILE) if candidate.exists()),
-        SOURCE / ORDER_FILE,
-    )
-    assert order_path.exists(), "source order list not found"
-    order_wb = openpyxl.load_workbook(order_path, data_only=False)
-    original_order = order_wb.worksheets[0]
-    source_order = [raw_text(original_order.cell(row, 2).value).strip() for row in range(2, original_order.max_row + 1)]
-    source_order = [value for value in source_order if value]
-    assert len(source_order) == 45 and len(set(source_order)) == 45
-    canonical_set = set(source_order)
-    actual_sheets = wb.sheetnames[1:]
-    mapped_sheets = [name for name in actual_sheets if name in canonical_set]
-    extra_sheets = [name for name in actual_sheets if name not in canonical_set]
-    mappings = data["mapping"]
-    assert len(mappings) == 45 and len(mapped_sheets) == 45
-    assert len(extra_sheets) == 5 and data["extras"] == extra_sheets
+        primary_rows = [r for r in module["rows"] if r["primary"]]
+        suppressed_rows = [r for r in module["rows"] if r["valid"] and not r["primary"]]
+        check(len(primary_rows) == mmeta["displayedPathRows"], f"{mid}: primary 行数与 displayedPathRows 不一致")
+        for row in suppressed_rows:
+            check(row["valid"] and row["suppressedReason"], f"{mid}: 被抑制的第 {row['row']} 行不是有效重复路径")
+            check(bool(row["duplicateGroupSize"]), f"{mid}: 被抑制的第 {row['row']} 行缺少重复组大小")
+        check(mmeta["duplicatePathGroups"] == len(module["duplicateGroups"]), f"{mid}: duplicatePathGroups 计数不一致")
+        for group in module["duplicateGroups"]:
+            check(group["primaryRow"] in {r["row"] for r in primary_rows}, f"{mid}: 重复组代表行不是 primary")
+            check(all(x["row"] in {r["row"] for r in suppressed_rows} for x in group["retainedRows"]), f"{mid}: 重复组中包含非抑制行")
 
-    total_cells = 0
-    total_components = set()
-    header_shapes = set()
-    for mapping, actual in zip(mappings, mapped_sheets):
-        assert mapping["actual"] == actual
-        table = data["tables"][mapping["canonical"]]
-        assert table["actual"] == actual and table["canonical"] == mapping["canonical"]
-        source_row = next(row for row in rows if row["table"] == mapping["canonical"])
-        should_display = bool(source_row["valid"] and source_row["primary"])
-        assert table["displayed"] is should_display
-        assert table["originRow"] == (source_row["row"] if should_display else None)
-        assert table["columnCount"] == len(table["headers"]) and table["rowCount"] == len(table["rows"])
-        assert all(len(cells) == table["columnCount"] for cells in table["rows"])
-        assert table["columnCount"] == len(table["headers"])
-        header_shapes.add((table["columnCount"], tuple(table["headers"])))
+        path_counts = Counter(r["pathCategory"] for r in primary_rows)
+        for group in module["pathGroups"]:
+            check(path_counts.get(group["name"], 0) == group["count"], f"{mid}: 分类 {group['name']} 的计数不一致")
+        check(mmeta["pathGroupCount"] == len(module["pathGroups"]), f"{mid}: pathGroupCount 不一致")
+        check(mmeta["nonEmptyPathGroupCount"] == sum(1 for g in module["pathGroups"] if g["count"]), f"{mid}: nonEmptyPathGroupCount 不一致")
+        check(set(path_counts) <= {g["name"] for g in module["pathGroups"]}, f"{mid}: 行分类不在导航分组中")
 
-        ws = wb[actual]
-        assert not ws.merged_cells.ranges, f"unexpected merged cells in {actual}"
-        source_cells = [cell for row in ws.iter_rows() for cell in row if cell.value is not None]
-        assert not any(cell.data_type == "f" or (isinstance(cell.value, str) and cell.value.startswith("=")) for cell in source_cells), f"unexpected formula in {actual}"
-        # Pure formatting/whitespace padding at the far right or bottom is not content.
-        nonblank_cells = [cell for cell in source_cells if not is_blank(cell.value)]
-        max_col = max(cell.column for cell in nonblank_cells)
-        max_row = max(cell.row for cell in nonblank_cells)
-        expected_headers = [raw_text(ws.cell(1, col).value) for col in range(1, max_col + 1)]
-        expected_rows = [[raw_text(ws.cell(row, col).value) for col in range(1, max_col + 1)] for row in range(2, max_row + 1)]
-        assert table["headers"] == expected_headers, f"header mismatch in {actual}"
-        assert table["rows"] == expected_rows, f"row/cell mismatch in {actual}"
-        total_cells += table["rowCount"] * table["columnCount"]
-        total_components.add((table["rowCount"], table["columnCount"]))
+        table_names = list(module["tables"])
+        check(len(table_names) == mmeta["mappedTables"], f"{mid}: mappedTables 计数不一致")
+        check(len(table_names) == len(set(table_names)), f"{mid}: 表名重复")
+        check([entry["canonical"] for entry in module["mapping"]] == table_names, f"{mid}: mapping 与 tables 顺序不一致")
+        for table_name in table_names:
+            table = module["tables"][table_name]
+            check(table["canonical"] == table_name and table["actual"] == table_name, f"{mid}: 表 {table_name} 的 canonical/actual 不一致")
+            check(table["actual"] in module["tables"], f"{mid}: 表 {table_name} 的实际名未映射到 tables")
+            check(table["columnCount"] == len(table["headers"]) and table["rowCount"] == len(table["rows"]), f"{mid}: 表 {table_name} 的尺寸汇总不一致")
+            check(all(len(row) == table["columnCount"] for row in table["rows"]), f"{mid}: 表 {table_name} 的单元格行列数不齐")
+            check(table["displayed"] == any(r["table"] == table_name and r["primary"] for r in module["rows"]), f"{mid}: 表 {table_name} 的 displayed 标记不正确")
+        for row in module["rows"]:
+            check(row["table"] in module["tables"], f"{mid}: 第 {row['row']} 行引用的子表 {row['table']} 不在 tables 中")
+            if row["primary"]:
+                check(row["table"] and module["tables"][row["table"]]["displayed"], f"{mid}: 第 {row['row']} 行子表未标记显示")
 
-    assert len(header_shapes) == 7, f"expected 7 distinct header shapes, got {len(header_shapes)}"
-    assert {shape[0] for shape in header_shapes} == {4, 5, 6, 8}
-    displayed_tables = [table for table in data["tables"].values() if table["displayed"]]
-    assert len(displayed_tables) == 44
-    assert len({tuple(table["headers"]) for table in displayed_tables}) == 7
-    assert {table["columnCount"] for table in displayed_tables} == {4, 5, 6, 8}
+        # Source workbook checks, independent of the build process.
+        source_path = SOURCE_ROOT / mmeta["sourceRelativePath"]
+        check(source_path.is_file(), f"{mid}: 源文件不存在 {source_path}")
+        if source_path.is_file():
+            wb = openpyxl.load_workbook(source_path, data_only=False)
+            try:
+                real_names = wb.sheetnames
+                main_name = real_names[0]
+                check(mmeta["mainSheet"] == main_name, f"{mid}: mainSheet 应为 {main_name}")
+                main_ws = wb[main_name]
+                nonempty_main = sum(1 for row_values in main_ws.iter_rows(min_row=2, values_only=True) if any(not is_blank(v) for v in row_values))
+                # The final combined title/remark row is not a path record. The build
+                # records recognized data rows only, so count rows with a path/text table.
+                check(mmeta["validRecords"] <= nonempty_main, f"{mid}: validRecords 超过主表非空行数")
+                all_nonmain = real_names[1:]
+                check(len(all_nonmain) == mmeta["totalSubtables"], f"{mid}: totalSubtables 与源工作簿不一致")
+                mapped_names = set(table_names)
+                extras = sorted(set(all_nonmain) - mapped_names)
+                check(sorted(module["extras"]) == extras, f"{mid}: extras 与源工作簿未映射子表不一致")
+                check(mmeta["extraSubtables"] == len(extras), f"{mid}: extraSubtables 计数不一致")
+                check(len(all_nonmain) == len(table_names) + len(extras), f"{mid}: mapped+extra 未覆盖全部源子表")
+                for ws in wb.worksheets[1:]:
+                    if ws.title not in module["tables"]:
+                        continue
+                    headers, rows, cols, row_count = extract_sheet(ws)
+                    table = module["tables"][ws.title]
+                    check(table["headers"] == headers, f"{mid}: 表 {ws.title} 表头/空白列与源工作簿不一致")
+                    check(table["rows"] == rows, f"{mid}: 表 {ws.title} 单元格内容或尾部空白裁剪与源工作簿不一致")
+                    check(table["columnCount"] == cols and table["rowCount"] == row_count, f"{mid}: 表 {ws.title} 尺寸与源工作簿不一致")
+                    check(table["dimensions"]["rawRows"] == ws.max_row and table["dimensions"]["rawCols"] == ws.max_column, f"{mid}: 表 {ws.title} 原始尺寸记录不一致")
+            finally:
+                wb.close()
 
-    # 2b) The delivered entry has two layers: a path overview and one detail page per path.
-    index_html = (OUT_DIR / "index.html").read_text(encoding="utf-8")
-    detail_html = (OUT_DIR / "detail.html").read_text(encoding="utf-8")
-    app_js = (OUT_DIR / "assets" / "app.js").read_text(encoding="utf-8")
-    styles_css = (OUT_DIR / "assets" / "styles.css").read_text(encoding="utf-8")
-    for page_file in (index_html, detail_html):
-        assert '<main id="app" class="app single-page-app' in page_file and 'tabindex="-1"></main>' in page_file
-        assert '<dialog id="lightbox"' in page_file
-        assert '<script src="assets/data.js"></script>' in page_file
-        assert '<script src="assets/app.js"></script>' in page_file
-    assert '<body data-page="index">' in index_html
-    assert '<body data-page="detail">' in detail_html
-    for label in ("业务板块", "抖音罗盘·经营", "抖音罗盘·策略", "抖店", "千川"):
-        assert label in app_js
-    for label in ("截图证据区", "口径对照区", "回滚周期区", "新版表名"):
-        assert label in app_js, f"single-page UI label missing: {label}"
-    for retired_copy in ("对应视图名", "规范表名", "进入子表全量数据", "点击进入第四层", "主表原值", "问题字段数", "BBI缺失字段", "BBI有该字段但未取值", "表对应详细内容", "全部数字来自主表统计列", "该路径的字段总数", "路径涵盖的店铺", "字段统计区", "field-stat-inline", "field-hint", "object-card"):
-        assert retired_copy not in app_js, f"retired UI copy still present: {retired_copy}"
-    assert "class=\"inline-table-wrap\" id=\"table-' + row.row" in app_js
-    assert "data-action=\"lightbox\"" in app_js
-    for search_token in (
-        "data-path-search",
-        "id=\"path-search-results\"",
-        "row.path.includes(query)",
-        "input.value = ''",
-        "scrollIntoView({ block: 'start' })",
+            # Completed order checklist: C column must contain real non-main names,
+            # in the same relative order as the actual workbook.
+            order_path = source_path.parent / mmeta["orderFileName"]
+            check(order_path.is_file(), f"{mid}: 顺序清单不存在 {order_path.name}")
+            if order_path.is_file():
+                owb = openpyxl.load_workbook(order_path, read_only=True, data_only=True)
+                try:
+                    ows = owb.worksheets[0]
+                    orows = list(ows.iter_rows(values_only=True))
+                    check(tuple(str(v).strip() if v is not None else "" for v in orows[0][:3]) == ("顺序", "真实子表名", "文件子表名"), f"{mid}: 顺序清单表头异常")
+                    filled = [str(r[2]).strip() for r in orows[1:] if r and any(not is_blank(v) for v in r)]
+                    check(len(filled) == len(orows) - 1, f"{mid}: 顺序清单存在空行或尾部缺失")
+                    check(all(filled), f"{mid}: 顺序清单第三列仍有空白")
+                    check(all(len(r) >= 3 and str(r[1]).strip() == str(r[2]).strip() for r in orows[1:] if r), f"{mid}: 清单真实子表名与文件子表名不一致")
+                    expected_order = [name for name in real_names[1:] if name in set(filled)]
+                    check(filled == expected_order, f"{mid}: 清单顺序与实际工作簿子表顺序不一致")
+                    if mid in ("strategy", "doudian"):
+                        check(len(filled) == len(real_names) - 1, f"{mid}: 清单应覆盖全部非主子表")
+                finally:
+                    owb.close()
+
+        # Screenshot payload integrity and presence/absence counts.
+        shot_counts = Counter()
+        rows_with = rows_without = 0
+        for row in module["rows"]:
+            shots = row["screenshots"]
+            check(set(shots) == {"A", "B"}, f"{mid}: 第 {row['row']} 行 screenshots 键不完整")
+            for slot in ("A", "B"):
+                rel = shots.get(slot)
+                if rel:
+                    shot_counts[slot] += 1
+                    all_referenced_shots.add(rel)
+                    check(rel.startswith("assets/screenshots/") and "/" not in rel.removeprefix("assets/screenshots/"), f"{mid}: 截图路径不在预期目录 {rel}")
+                    shot_path = ROOT / rel
+                    check(shot_path.is_file(), f"{mid}: 截图不存在 {rel}")
+                    if shot_path.is_file():
+                        dimensions = png_size(shot_path)
+                        check(dimensions is not None and dimensions[0] >= 100 and dimensions[1] >= 100, f"{mid}: 截图不是有效的大尺寸 PNG {rel}")
+            has_shot = any(shots.get(slot) for slot in ("A", "B"))
+            if row["valid"]:
+                rows_with += int(has_shot)
+                rows_without += int(not has_shot)
+        check(dict(shot_counts) == {k: v for k, v in mmeta["screenshotsBySlot"].items() if v}, f"{mid}: screenshotsBySlot 计数不一致")
+        check(rows_with == mmeta["rowsWithScreenshots"] and rows_without == mmeta["rowsWithoutScreenshots"], f"{mid}: 有图/无图记录计数不一致")
+        check(mmeta["mainScreenshotImagesUsed"] == sum(shot_counts.values()), f"{mid}: 使用截图数与实际引用数不一致")
+        if mid == "strategy":
+            check(dict(shot_counts) == {"A": 8} and rows_without == 1, "strategy 应为 A 图 8、B 图 0、无图 1")
+        elif mid == "operation":
+            check(dict(shot_counts) == {"A": 45, "B": 11} and rows_without == 0, "operation 应为 A 图 45、B 图 11、无图 0")
+        elif mid == "doudian":
+            check(dict(shot_counts) == {"A": 12, "B": 2} and rows_without == 1, "doudian 应为 A 图 12、B 图 2、无图 1")
+
+        total_rows += len(module["rows"])
+        total_valid += mmeta["validRecords"]
+        total_display += sum(1 for r in module["rows"] if r["primary"])
+        total_tables += len(table_names)
+        total_subtables += len(all_nonmain) if source_path.is_file() else 0
+
+    check(meta["mainRecords"] == total_rows == 67, f"meta.mainRecords 总计数错误: {total_rows}")
+    check(meta["validRecords"] == total_valid == 67, f"meta.validRecords 总计数错误: {total_valid}")
+    check(meta["displayedPathRows"] == total_display == 66, f"meta.displayedPathRows 总计数错误: {total_display}")
+    check(meta["suppressedDuplicateRows"] == total_rows - total_display == 1, "meta.suppressedDuplicateRows 应为 1")
+    check(meta["mappedTables"] == total_tables == 67, f"meta.mappedTables 总计数错误: {total_tables}")
+    check(meta["totalSubtables"] == total_subtables == 72, f"meta.totalSubtables 总计数错误: {total_subtables}")
+    check(meta["extraSubtables"] == total_subtables - total_tables == 5, "meta.extraSubtables 应为 5")
+    check(len(all_referenced_shots) == 71, f"应引用 71 个去重截图，实际 {len(all_referenced_shots)}")
+    actual_pngs = {str(p.relative_to(ROOT)).replace("\\", "/") for p in (ROOT / "assets" / "screenshots").glob("*.png")}
+    check(actual_pngs == all_referenced_shots, "assets/screenshots 中存在未引用或缺失的 PNG")
+
+    # No v1 single-module authority should remain in the browser code.
+    app = (ROOT / "assets" / "app.js").read_text(encoding="utf-8")
+    check("DATA.rows" not in app and "DATA.tables" not in app and "DATA.pathGroups" not in app, "app.js 仍引用旧版单模块 DATA 字段")
+    check("is-missing" not in app and "暂无截图" not in app, "app.js 仍有旧版无截图占位卡")
+    check("is-single" in app and "availableSlots.length === 1" in app, "app.js 未区分单图证据布局")
+    check("detail.html?module=" not in app, "app.js 仍把详情链接指向旧版多页地址")
+    check("return '#/detail/' + encodeURIComponent(module.id)" in app, "app.js 未生成单页 hash 详情路由")
+    check("window.addEventListener('hashchange'" in app, "app.js 未监听 hash 路由切换")
+    redirect = (ROOT / "detail.html").read_text(encoding="utf-8-sig")
+    check("assets/app.js" not in redirect and "window.location.replace('index.html#/detail/'" in redirect, "detail.html 应为旧链接兼容跳转，而不是第二套应用页面")
+
+    # Online publication support must be present, not only promised in prose.
+    for relative in (
+        "WorkBuddy_在线发布搭建指令.md",
+        "_build/build_site.py",
+        "_build/export_online_csv.py",
+        "_build/rebuild_from_online_csv.py",
+        "_build/validate_exported_csv.py",
+        "_build/test_online_adapter.mjs",
+        "_build/test_consistency_guard.mjs",
+        "assets/online_adapter.js",
+        "_build/online_csv/manifest.json",
     ):
-        assert search_token in app_js, f"path-search implementation missing: {search_token}"
-    assert ".path-search-results" in styles_css
-    assert ".inline-table-wrap" in styles_css and ".path-detail .table-scroll" in styles_css
-    for compact_token in ("table-head-link", "section-head-extra", "compare-value-text"):
-        assert compact_token in app_js or compact_token in styles_css, f"v0.8 compact detail style missing: {compact_token}"
-    assert "field-stat-inline" not in styles_css
-    for row_height_token in ("data-equal-height-row", "bindEqualHeightRows", "syncEqualHeightRows", "card.style.minHeight"):
-        assert row_height_token in app_js, f"v0.8 equal-height row logic missing: {row_height_token}"
-    for navigation_token in ("renderCategoryNav", "data-category-nav", "data-category-nav-link"):
-        assert navigation_token in app_js, f"v0.9 category navigation logic missing: {navigation_token}"
-    for layer_token in (
-        "renderPathLink(row)",
-        "class=\"path-link\" id=\"path-' + row.row",
-        "href=\"' + detailHref(row.row) + '\"",
-        "renderDetailPage()",
-        "detail.html?row=",
-        "window.location.href = detailHref(row.row)",
-        "detailHref(rowNumber)",
-        "indexHref('path-' + first.row)",
-        "class=\"path-links\"",
-        "class=\"detail-back-link\"",
-    ):
-        assert layer_token in app_js, f"v1.0 two-layer implementation missing: {layer_token}"
-    assert "href=\"#path-" not in app_js
-    assert ".detail-page-main" in styles_css and ".detail-back-link" in styles_css
-    for empty_category_token in (
-        "if (rows.length === 0) return '';",
-        "groups.map(renderCategoryGroup).filter(Boolean).join('')",
-    ):
-        assert empty_category_token in app_js, f"empty-category skip logic missing: {empty_category_token}"
-    assert "category-empty" not in app_js and "category-empty" not in styles_css, "empty categories must not render a placeholder"
-    path_link_rule = re.search(r"(?m)^\.path-link \{\s*scroll-margin-top:\s*(\d+)px;\s*\}", styles_css)
-    assert path_link_rule and path_link_rule.group(1) == "96", "path links must keep the confirmed jump offset below browser chrome"
-    for rail_style in (".category-nav", ".path-search-hint", "--rail-width: 232px", "--rail-offset", "position: fixed", "left: calc(100% + 12px)"):
-        assert rail_style in styles_css, f"v0.9 floating control style missing: {rail_style}"
-    assert "scrollIntoView({ block: 'start' })" in app_js
+        check((ROOT / relative).is_file(), f"在线发布配套文件缺失：{relative}")
+    check("function validateRuntimeData" in app and "路径分类不在 lc_categories 中" in app,
+          "app.js 缺少分类/子表一致性拒绝渲染保护（P19）")
+    adapter = (ROOT / "assets" / "online_adapter.js").read_text(encoding="utf-8")
+    check("LCOnlineAdapter" in adapter and "reconstruct" in adapter, "online_adapter.js 缺少公开还原接口")
+    check("lc_cells_a" in adapter and "lc_cells_b" in adapter, "online_adapter.js 必须合并两个 cells 分片")
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    design = (ROOT / "设计说明.md").read_text(encoding="utf-8")
+    guide = (ROOT / "WorkBuddy_在线发布搭建指令.md").read_text(encoding="utf-8")
+    check("WorkBuddy_在线发布搭建指令.md" in readme and "项目交付物旁" not in readme,
+          "README 应指向同目录的在线发布搭建指令，而不是旧包旁说明")
+    check("WorkBuddy_在线发布搭建指令.md" in design, "设计说明应引用同目录的在线发布搭建指令")
+    for token in ("P01", "P11", "P12", "P14", "P15", "P16", "P17", "P19", "P20"):
+        check(token in guide, f"搭建指令缺少调试项修复说明：{token}")
+    check("#/business/<business>" not in design and "#/search/<encoded>" not in design,
+          "设计说明仍描述不存在的旧路由")
+    csv_dir = ROOT / "_build" / "online_csv"
+    expected_rows = {
+        "lc_meta.csv": 10, "lc_modules.csv": 3, "lc_categories.csv": 19,
+        "lc_paths.csv": 66, "lc_cells_a.csv": 10000, "lc_cells_b.csv": 3942,
+    }
+    for name, expected in expected_rows.items():
+        with (csv_dir / name).open("r", encoding="utf-8", newline="") as handle:
+            actual = sum(1 for _ in csv.reader(handle)) - 1
+        check(actual == expected, f"{name} 数据行数应为 {expected}，实际 {actual}")
 
-    preview_files = {path.name for path in (OUT_DIR / "预览").glob("*.png")}
-    assert len(preview_files) == 15, f"expected 15 final preview images, got {len(preview_files)}"
-    for preview_name in (
-        "03-经营-路径列表.png",
-        "04-路径详情-截图证据.png",
-        "05-路径详情-口径与回滚.png",
-        "06-路径详情-新版表名与内嵌子表.png",
-        "11-移动端-路径列表.png",
-        "15-移动端-新版表名与内嵌子表.png",
-    ):
-        assert preview_name in preview_files, f"missing v0.8 preview: {preview_name}"
+    # A compact integrity fingerprint used in the handoff record.
+    import hashlib
 
-    # 3) Every screenshot reference exists, with the expected placement/dedup count.
-    unique_shots = set()
-    placements = 0
-    for row in rows:
-        for slot in ("A", "B"):
-            relative = row["screenshots"][slot]
-            if relative:
-                placements += 1
-                unique_shots.add(relative)
-                assert (OUT_DIR / relative).is_file(), f"missing screenshot {relative}"
-    assert placements == 56 and len(unique_shots) == 51
-    assert len(list((OUT_DIR / "assets" / "screenshots").glob("shot-*"))) == 51
-    assert all((OUT_DIR / shot).stat().st_size > 0 for shot in unique_shots)
-
-    # 4) Mapping workbook copy contains the complete filled "文件子表名" column.
-    copy_wb = openpyxl.load_workbook(OUT_DIR / "映射校验" / "子表名顺序名单_含文件子表名.xlsx", data_only=False)
-    copy_ws = copy_wb.worksheets[0]
-    assert copy_ws["C1"].value == "文件子表名"
-    copied = [copy_ws.cell(row, 3).value for row in range(2, 2 + len(mappings))]
-    assert copied == [item["actual"] for item in mappings]
-    assert [copy_ws.cell(row, 2).value for row in range(2, 2 + len(mappings))] == [item["canonical"] for item in mappings]
-    assert all(copy_ws.cell(row, 3).value for row in range(2, 47))
-
-    source_labels = [raw_text(original_order.cell(row, 3).value).strip() for row in range(2, 47)]
-    if any(source_labels):
-        assert raw_text(original_order.cell(1, 3).value).strip() == "文件子表名"
-        assert source_labels == [item["actual"] for item in mappings], "source filled order list differs from mapping"
-
-    source_hash = hashlib.sha256((SOURCE / MAIN_FILE).read_bytes()).hexdigest()
-    print("VALIDATION PASSED")
-    print(json.dumps({
-        "source_sha256": source_hash,
-        "source_order_list": order_path.name,
-        "main_rows": len(rows),
-        "valid_records": len(valid_rows),
-        "effective_paths": meta["validPathRows"],
-        "displayed_path_rows": len(display_rows),
-        "suppressed_duplicate_rows": [(row["row"], row["table"]) for row in retained_rows],
-        "error_rows": [],
-        "path_source_counts": meta["pathSourceCounts"],
-        "field_stats_source_columns": stat_columns,
-        "mapped_sheets": len(mappings),
-        "displayed_tables": len(displayed_tables),
-        "extra_sheets": len(extra_sheets),
-        "path_groups": data["pathGroups"],
-        "exact_cell_text_comparison": True,
-        "total_data_cells": total_cells,
-        "distinct_header_shapes": len(header_shapes),
-        "column_counts": sorted({shape[0] for shape in header_shapes}),
-        "distinct_row_col_sizes": len(total_components),
-        "screenshot_placements": placements,
-        "unique_screenshots": len(unique_shots),
-        "mapping_copy_rows": len(copied),
-    }, ensure_ascii=False, indent=2))
+    print(f"ROOT={ROOT}")
+    print(f"checks={checks} failures={len(failures)}")
+    print("module_counts=" + json.dumps({m["id"]: {k: m["meta"][k] for k in ("mainRecords", "displayedPathRows", "mappedTables", "extraSubtables", "screenshotsBySlot", "rowsWithoutScreenshots")} for m in modules}, ensure_ascii=False))
+    print(f"tables_verified={total_tables} subtables_seen={total_subtables} screenshots_unique={len(all_referenced_shots)}")
+    print("data_sha256=" + hashlib.sha256(DATA_JS.read_bytes()).hexdigest())
+    if failures:
+        print("FAILURES:")
+        for failure in failures:
+            print(" - " + failure)
+        return 1
+    print("VALIDATION_OK: all three modules, source subtable snapshots, filled order checklists, screenshots and v2 browser structure passed.")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
